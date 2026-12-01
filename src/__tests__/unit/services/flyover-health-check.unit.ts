@@ -179,6 +179,30 @@ describe('Flyover health check', () => {
     expect(store.getLiquidityProviders('flyover')[0].status).to.equal('up');
   });
 
+  it('stores nothing once the job time limit has passed', async () => {
+    const timeLimit = new AbortController();
+    timeLimit.abort();
+
+    await expect(flyoverCheck.check(timeLimit.signal)).to.be.rejectedWith(
+      ProviderCheckFailure,
+      {reason: 'timeout'},
+    );
+    expect(store.getLiquidityProviders('flyover')).to.deepEqual([]);
+  });
+
+  it('does not clear the LP list once the job time limit has passed', async () => {
+    await flyoverCheck.check();
+    getProviders.resolves([{...LP_1, status: false}]);
+    const timeLimit = new AbortController();
+    timeLimit.abort();
+
+    await expect(flyoverCheck.check(timeLimit.signal)).to.be.rejectedWith(
+      ProviderCheckFailure,
+      {reason: 'timeout'},
+    );
+    expect(store.getLiquidityProviders('flyover')).to.have.length(2);
+  });
+
   it('passes the discovery error on when the LP list was never read', async () => {
     const nodeDown = new Error('node down');
     getProviders.rejects(nodeDown);

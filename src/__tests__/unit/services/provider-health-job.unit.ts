@@ -10,12 +10,14 @@ import {
 class FakeCheck implements ProviderHealthCheck {
   calls = 0;
   appliesOwnRules = false;
+  signal?: AbortSignal;
   answer: () => Promise<void> = () => Promise.resolve();
 
   constructor(readonly provider: string) {}
 
-  check(): Promise<void> {
+  check(signal?: AbortSignal): Promise<void> {
     this.calls += 1;
+    this.signal = signal;
     return this.answer();
   }
 }
@@ -87,6 +89,15 @@ describe('Provider health: background job', () => {
       const result = store.get('powpeg')!;
       expect(result).to.containDeep({status: 'down', reason: 'timeout'});
       expect(result.durationMs).to.be.greaterThanOrEqual(45);
+    });
+
+    it('aborts the signal of a check over the time limit, and only of that one', async () => {
+      await job.runRound();
+      expect(powpeg.signal!.aborted).to.be.false();
+
+      powpeg.answer = never;
+      await job.runRound();
+      expect(powpeg.signal!.aborted).to.be.true();
     });
 
     it('stores a check that throws instead of rejecting as down', async () => {

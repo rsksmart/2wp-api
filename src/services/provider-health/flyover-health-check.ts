@@ -12,7 +12,6 @@ import {
   ProviderCheckFailure,
   ProviderHealthCheck,
 } from './provider-health-check';
-import {PROVIDER_HEALTH_CHECK_TIMEOUT_MS} from '../../config/resource-budgets';
 import {LiquidityProviderHealthEntry, ProviderHealthStore} from './provider-health.store';
 import {CheckOutcome, nextState} from './status-rules';
 import {withinTimeLimit} from './time-limit';
@@ -90,10 +89,10 @@ export class FlyoverHealthCheck implements ProviderHealthCheck {
     this.logger = getLogger('flyover-health-check');
   }
 
-  async check(): Promise<void> {
-    const startedAt = Date.now();
+  async check(signal?: AbortSignal): Promise<void> {
     const liquidityProviders = (await this.discover()).filter(lp => lp.status);
     if (liquidityProviders.length === 0) {
+      throwIfTooLate(signal);
       this.store.setLiquidityProviders(this.provider, []);
       throw new ProviderCheckFailure(
         'no_capacity',
@@ -104,11 +103,7 @@ export class FlyoverHealthCheck implements ProviderHealthCheck {
     const outcomes = await Promise.all(
       liquidityProviders.map(lp => this.checkLiquidityProvider(lp)),
     );
-    // The job has already reported this round as a timeout; a late write would
-    // contradict it.
-    if (Date.now() - startedAt >= PROVIDER_HEALTH_CHECK_TIMEOUT_MS) {
-      throw new ProviderCheckFailure('timeout', 'The Flyover check ran past the job limit');
-    }
+    throwIfTooLate(signal);
     const states = this.storeLiquidityProviders(liquidityProviders, outcomes);
 
     if (states.some(lp => lp.status === 'up')) {
@@ -203,6 +198,16 @@ export class FlyoverHealthCheck implements ProviderHealthCheck {
     });
     this.store.setLiquidityProviders(this.provider, states);
     return states;
+  }
+}
+
+/**
+ * The job has already reported this round as a timeout once `signal` is
+ * aborted; a late write would contradict it.
+ */
+function throwIfTooLate(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) {
+    throw new ProviderCheckFailure('timeout', 'The Flyover check ran past the job limit');
   }
 }
 

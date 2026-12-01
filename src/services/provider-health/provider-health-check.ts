@@ -54,7 +54,9 @@ export interface ProviderHealthCheck {
   /**
    * Checks the provider once.
    *
+   * @param signal - Aborted when the job's time limit passes; the job has then
+   * already recorded a timeout, so the check must not store anything else.
    * @returns Resolves when the provider is usable; rejects when it is not.
    */
-  check(): Promise<void>;
+  check(signal?: AbortSignal): Promise<void>;
 }

@@ -106,8 +106,9 @@ export class ProviderHealthJob implements LifeCycleObserver {
     let reason: HealthFailureReason | null = null;
     let error: unknown;
     let finished = false;
+    const timeLimit = new AbortController();
     // Async, so a check that throws instead of rejecting is still recorded.
-    const work = (async () => check.check())();
+    const work = (async () => check.check(timeLimit.signal))();
     // Registered before the time limit's own handlers, so it has run by the
     // time a result from `work` reaches the catch below.
     const markFinished = () => {
@@ -119,6 +120,9 @@ export class ProviderHealthJob implements LifeCycleObserver {
     } catch (err) {
       error = err;
       reason = failureReason(err);
+    }
+    if (!finished) {
+      timeLimit.abort();
     }
     const checkedAt = new Date();
     const previous = this.store.get(check.provider);
