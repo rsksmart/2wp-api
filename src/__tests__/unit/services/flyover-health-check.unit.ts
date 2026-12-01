@@ -14,6 +14,7 @@ import {
   ProviderCheckFailure,
   ProviderHealthStore,
 } from '../../../services/provider-health';
+import {flyoverLpPermits} from '../../../utils/provider-permits';
 
 const LP_1: DiscoveredLiquidityProvider = {
   id: 1n,
@@ -66,7 +67,7 @@ describe('Flyover health check', () => {
     expect(flyoverCheck.provider).to.equal('flyover');
   });
 
-  it("passes when every LP is healthy, calling each LP's /health once with no retries", async () => {
+  it("passes when every LP is healthy, calling each LP's /health once with no retries on the LP pool", async () => {
     await flyoverCheck.check();
 
     const requests = fetchJson.getCalls().map(call => call.args[0] as BoundedJsonRequest);
@@ -74,6 +75,7 @@ describe('Flyover health check', () => {
       ['https://lps.example.com/health', 0],
       ['https://lps.other.example/health', 0],
     ]);
+    expect(requests.every(req => req.permits === flyoverLpPermits)).to.be.true();
     expect(
       store.getLiquidityProviders('flyover').map(lp => [lp.id, lp.name, lp.status]),
     ).to.deepEqual([

@@ -8,6 +8,7 @@ import {RATE_LIMIT_ROUTE_CLASSES} from '../../../middleware/rate-limit.middlewar
 import {ERROR_TYPES, METRICS_PREFIX, metricsRegistry} from '../../../utils/metrics';
 import {
   blockbookPermits,
+  flyoverLpPermits,
   PERMIT_REJECTION_REASONS,
   txProviderPermits,
 } from '../../../utils/provider-permits';
@@ -28,7 +29,7 @@ const MARKER = 'MARKER_LABEL_LEAK';
  * cardinality explosion and a leak into the metrics pipeline.
  */
 const vocabularies = (): Record<string, Record<string, readonly string[]>> => {
-  const pool = [blockbookPermits.name, txProviderPermits.name];
+  const pool = [blockbookPermits.name, txProviderPermits.name, flyoverLpPermits.name];
   const collection = mongoose
     .modelNames()
     .map(name => mongoose.model(name).collection.collectionName);

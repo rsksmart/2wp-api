@@ -4,6 +4,7 @@ import {
   BoundedJsonRequest,
   fetchJsonWithBudget,
 } from '../../utils/bounded-http-client';
+import {flyoverLpPermits} from '../../utils/provider-permits';
 import {failureReason} from './failure-reason';
 import {
   HealthFailureReason,
@@ -147,6 +148,7 @@ export class FlyoverHealthCheck implements ProviderHealthCheck {
         maxResponseBytes: MAX_LIQUIDITY_PROVIDER_HEALTH_BYTES,
         // The next round is the retry.
         maxRetries: 0,
+        permits: flyoverLpPermits,
       });
       // The LP server answers 200 with `degraded` when a dependency is down.
       if (body?.status !== 'ok') {

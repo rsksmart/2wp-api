@@ -345,8 +345,20 @@ export const txProviderPermits = new Semaphore({
   waitMs: BLOCKBOOK_QUEUE_MAX_WAIT_MS,
 });
 
+/**
+ * The Flyover LP health check pool. Separate so a busy Blockbook cannot make a
+ * healthy LP look down, and with no queue so waiting for a permit never pushes
+ * a check past the health job's time limit.
+ */
+export const flyoverLpPermits = new Semaphore({
+  name: 'flyover-lp',
+  limit: 10,
+  queueDepth: 0,
+  waitMs: 0,
+});
+
 // A series that does not exist yet cannot be alerted on.
-[blockbookPermits, txProviderPermits].forEach(({name: pool}) => {
+[blockbookPermits, txProviderPermits, flyoverLpPermits].forEach(({name: pool}) => {
   providerPermitsActive.set({pool}, 0);
   providerPermitsQueued.set({pool}, 0);
   providerPermitsGrantedTotal.inc({pool}, 0);
