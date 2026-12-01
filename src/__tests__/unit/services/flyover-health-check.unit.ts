@@ -8,6 +8,7 @@ import {
   DiscoveredLiquidityProvider,
   DOWN_AFTER_FAILURES,
   FLYOVER_DISCOVERY_ADDRESSES,
+  FLYOVER_DISCOVERY_MAX_AGE_MS,
   flyoverDiscoveryAddress,
   FlyoverHealthCheck,
   LIQUIDITY_PROVIDER_CHECK_TIMEOUT_MS,
@@ -61,6 +62,12 @@ describe('Flyover health check', () => {
     answer({'lps.example.com': OK, 'lps.other.example': OK});
     store = new ProviderHealthStore();
     flyoverCheck = new FlyoverHealthCheck({getProviders}, store, fetchJson);
+    sinon.stub(flyoverCheck.logger, 'warn');
+    sinon.stub(flyoverCheck.logger, 'info');
+  });
+
+  afterEach(() => {
+    sinon.restore();
   });
 
   it('reports under the flyover key', () => {
@@ -160,6 +167,43 @@ describe('Flyover health check', () => {
     await flyoverCheck.check();
 
     sinon.assert.calledTwice(fetchJson);
+  });
+
+  it('logs once when discovery starts failing and once when it recovers', async () => {
+    const warn = flyoverCheck.logger.warn as unknown as sinon.SinonStub;
+    const info = flyoverCheck.logger.info as unknown as sinon.SinonStub;
+    await flyoverCheck.check();
+    getProviders.rejects(new Error('node down'));
+
+    await flyoverCheck.check();
+    await flyoverCheck.check();
+
+    sinon.assert.calledOnce(warn);
+    expect(warn.firstCall.args[0]).to.containDeep({event: 'flyover_discovery_failed'});
+    sinon.assert.notCalled(info);
+
+    getProviders.resolves([LP_1, LP_2]);
+    await flyoverCheck.check();
+    await flyoverCheck.check();
+
+    sinon.assert.calledOnce(info);
+    expect(info.firstCall.args[0]).to.containDeep({event: 'flyover_discovery_recovered'});
+  });
+
+  it('stops using the last listed LPs once they are older than the max age', async () => {
+    // Only Date is faked: the check's time limits still need real timers.
+    const clock = sinon.useFakeTimers({now: Date.now(), toFake: ['Date']});
+    await flyoverCheck.check();
+    const nodeDown = new Error('node down');
+    getProviders.rejects(nodeDown);
+
+    clock.tick(FLYOVER_DISCOVERY_MAX_AGE_MS - 1);
+    await flyoverCheck.check();
+    fetchJson.resetHistory();
+    clock.tick(1);
+
+    expect(await failureOf(flyoverCheck.check())).to.equal(nodeDown);
+    sinon.assert.notCalled(fetchJson);
   });
 
   it('fails with error when no discovery address is configured', async () => {

@@ -4,6 +4,7 @@ import {
   BoundedJsonRequest,
   fetchJsonWithBudget,
 } from '../../utils/bounded-http-client';
+import {getLogger, Logger} from '../../utils/logger';
 import {flyoverLpPermits} from '../../utils/provider-permits';
 import {failureReason} from './failure-reason';
 import {
@@ -30,6 +31,9 @@ const DISCOVERY_ABI = [
 export const FLYOVER_DISCOVERY_TIMEOUT_MS = 4_000;
 
 export const LIQUIDITY_PROVIDER_CHECK_TIMEOUT_MS = 5_000;
+
+/** How long the last LP list read is used while discovery keeps failing. */
+export const FLYOVER_DISCOVERY_MAX_AGE_MS = 10 * 60_000;
 
 const MAX_LIQUIDITY_PROVIDER_HEALTH_BYTES = 16 * 1024;
 
@@ -72,13 +76,17 @@ export function flyoverDiscoveryContract(
  */
 export class FlyoverHealthCheck implements ProviderHealthCheck {
   readonly provider = 'flyover';
-  private lastDiscovered?: DiscoveredLiquidityProvider[];
+  logger: Logger;
+  private lastDiscovered?: {liquidityProviders: DiscoveredLiquidityProvider[]; readAt: number};
+  private discoveryFailing = false;
 
   constructor(
     private readonly discovery: DiscoveryContract | undefined,
     private readonly store: ProviderHealthStore,
     private readonly fetchJson: FetchJson = fetchJsonWithBudget,
-  ) {}
+  ) {
+    this.logger = getLogger('flyover-health-check');
+  }
 
   async check(): Promise<void> {
     const startedAt = Date.now();
@@ -113,7 +121,11 @@ export class FlyoverHealthCheck implements ProviderHealthCheck {
     );
   }
 
-  /** Falls back to the last list read, so an RSK node outage does not hide LPs. */
+  /**
+   * Falls back to the last list read, so a short RSK node outage does not hide
+   * LPs. Past {@link FLYOVER_DISCOVERY_MAX_AGE_MS} that list may no longer
+   * match the registered LPs, so the discovery error is passed on instead.
+   */
   private async discover(): Promise<DiscoveredLiquidityProvider[]> {
     if (!this.discovery) {
       throw new ProviderCheckFailure(
@@ -121,18 +133,33 @@ export class FlyoverHealthCheck implements ProviderHealthCheck {
         'No Flyover discovery address is configured for this network',
       );
     }
+    let liquidityProviders: DiscoveredLiquidityProvider[];
     try {
-      this.lastDiscovered = await withinTimeLimit(
+      liquidityProviders = await withinTimeLimit(
         this.discovery.getProviders(),
         FLYOVER_DISCOVERY_TIMEOUT_MS,
         'Flyover discovery',
       );
     } catch (err) {
-      if (!this.lastDiscovered) {
+      if (!this.discoveryFailing) {
+        this.discoveryFailing = true;
+        this.logger.warn(
+          {event: 'flyover_discovery_failed', err: err as Error},
+          'Flyover discovery is failing',
+        );
+      }
+      const last = this.lastDiscovered;
+      if (!last || Date.now() - last.readAt >= FLYOVER_DISCOVERY_MAX_AGE_MS) {
         throw err;
       }
+      return last.liquidityProviders;
     }
-    return this.lastDiscovered;
+    if (this.discoveryFailing) {
+      this.discoveryFailing = false;
+      this.logger.info({event: 'flyover_discovery_recovered'}, 'Flyover discovery works again');
+    }
+    this.lastDiscovered = {liquidityProviders, readAt: Date.now()};
+    return liquidityProviders;
   }
 
   private async checkLiquidityProvider(
