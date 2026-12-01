@@ -68,12 +68,12 @@
     "ajv-formats": "^3.0.1",
     "ajv-keywords": "^5.1.0",
     "big.js": "^6.1.1",
-    "bitcoinjs-lib": "^6.0.1",
+    "bitcoinjs-lib": "^6.1.8",
     "bs58": "^5.0.0",
     "dotenv": "^8.6.0",
     "ethers": "^6.16.0",
     "jssha": "^3.2.0",
-    "mongoose": "^7.5.3",
+    "mongoose": "^7.8.13",
     "pegin-address-verificator": "https://git@github.com/rsksmart/pegin-address-verifier#0.3.0",
     "pino": "^10.3.1",
     "source-map-support": "^0.5.21",
@@ -99,7 +99,7 @@
     }
   },
   "devDependencies": {
-    "@loopback/build": "^12.0.12",
+    "@loopback/build": "^13.0.1",
     "@loopback/eslint-config": "^16.0.1",
     "@loopback/testlab": "^8.0.12",
     "@types/big.js": "^6.1.2",
