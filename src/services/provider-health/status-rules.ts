@@ -40,6 +40,30 @@ export interface ProviderHealthState {
 }
 
 /**
+ * The next state of a provider whose check already applied the rules: the
+ * status follows the outcome at once.
+ *
+ * @param previous - The state before this check; `undefined` for the first one.
+ * @param outcome - What this check found.
+ * @returns The state after this check.
+ */
+export function settledState(
+  previous: ProviderHealthState | undefined,
+  outcome: CheckOutcome,
+): ProviderHealthState {
+  const {reason, durationMs, checkedAt} = outcome;
+  const status: ProviderHealthStatus = reason === null ? 'up' : 'down';
+  return {
+    status,
+    since: previous?.status === status ? previous.since : checkedAt,
+    reason,
+    durationMs,
+    checkedAt,
+    opposingStreak: 0,
+  };
+}
+
+/**
  * Works out a provider's next state from its previous state and the outcome of
  * one more check.
  *

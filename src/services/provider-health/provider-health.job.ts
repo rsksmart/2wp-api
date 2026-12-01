@@ -7,7 +7,12 @@ import {getLogger, Logger} from '../../utils/logger';
 import {failureReason} from './failure-reason';
 import {HealthFailureReason, ProviderHealthCheck} from './provider-health-check';
 import {ProviderHealthStore} from './provider-health.store';
-import {nextState, ProviderHealthState, ProviderHealthStatus} from './status-rules';
+import {
+  nextState,
+  ProviderHealthState,
+  ProviderHealthStatus,
+  settledState,
+} from './status-rules';
 import {withinTimeLimit} from './time-limit';
 
 /**
@@ -17,6 +22,8 @@ import {withinTimeLimit} from './time-limit';
  * The first round runs as soon as the job starts, then one round every
  * interval. Each check gets its own time limit; a check still running when the
  * limit passes is counted as a `timeout` failure and left to finish on its own.
+ * The up/down rules are applied to each result, except for a check that
+ * applies them itself and finished in time.
  * A status change is logged once, not on every check.
  */
 export class ProviderHealthJob implements LifeCycleObserver {
@@ -98,19 +105,28 @@ export class ProviderHealthJob implements LifeCycleObserver {
     const startedAt = Date.now();
     let reason: HealthFailureReason | null = null;
     let error: unknown;
+    let finished = false;
+    // Async, so a check that throws instead of rejecting is still recorded.
+    const work = (async () => check.check())();
+    // Registered before the time limit's own handlers, so it has run by the
+    // time a result from `work` reaches the catch below.
+    const markFinished = () => {
+      finished = true;
+    };
+    work.then(markFinished, markFinished);
     try {
-      await withinTimeLimit(check.check(), this.timeoutMs, 'The check');
+      await withinTimeLimit(work, this.timeoutMs, 'The check');
     } catch (err) {
       error = err;
       reason = failureReason(err);
     }
     const checkedAt = new Date();
     const previous = this.store.get(check.provider);
-    const state = nextState(previous, {
-      reason,
-      durationMs: checkedAt.getTime() - startedAt,
-      checkedAt,
-    });
+    const outcome = {reason, durationMs: checkedAt.getTime() - startedAt, checkedAt};
+    const state =
+      check.appliesOwnRules && finished
+        ? settledState(previous, outcome)
+        : nextState(previous, outcome);
     this.store.set(check.provider, state);
     // Before its first check, a provider counts as up, so only a provider
     // that starts out down is logged.

@@ -71,11 +71,13 @@ export function flyoverDiscoveryContract(
 }
 
 /**
- * Flyover is up while at least one enabled LP is healthy, since the UI can then
- * still get a quote.
+ * Flyover is up while at least one enabled LP is up, since the UI can then
+ * still get a quote. Each LP follows the up/down rules, so Flyover takes its
+ * status from theirs rather than having the rules applied to it again.
  */
 export class FlyoverHealthCheck implements ProviderHealthCheck {
   readonly provider = 'flyover';
+  readonly appliesOwnRules = true;
   logger: Logger;
   private lastDiscovered?: {liquidityProviders: DiscoveredLiquidityProvider[]; readAt: number};
   private discoveryFailing = false;
@@ -107,17 +109,17 @@ export class FlyoverHealthCheck implements ProviderHealthCheck {
     if (Date.now() - startedAt >= PROVIDER_HEALTH_CHECK_TIMEOUT_MS) {
       throw new ProviderCheckFailure('timeout', 'The Flyover check ran past the job limit');
     }
-    this.storeLiquidityProviders(liquidityProviders, outcomes);
+    const states = this.storeLiquidityProviders(liquidityProviders, outcomes);
 
-    if (outcomes.some(outcome => outcome.reason === null)) {
+    if (states.some(lp => lp.status === 'up')) {
       return;
     }
-    const reasons = new Set(outcomes.map(outcome => outcome.reason));
+    const reasons = new Set(states.map(lp => lp.reason));
     const reason: HealthFailureReason =
-      reasons.size === 1 ? (outcomes[0].reason ?? 'error') : 'error';
+      reasons.size === 1 ? (states[0].reason ?? 'error') : 'error';
     throw new ProviderCheckFailure(
       reason,
-      `None of the ${liquidityProviders.length} Flyover liquidity providers is healthy`,
+      `None of the ${liquidityProviders.length} Flyover liquidity providers is up`,
     );
   }
 
@@ -191,7 +193,7 @@ export class FlyoverHealthCheck implements ProviderHealthCheck {
   private storeLiquidityProviders(
     liquidityProviders: DiscoveredLiquidityProvider[],
     outcomes: CheckOutcome[],
-  ): void {
+  ): LiquidityProviderHealthEntry[] {
     const previous = new Map(
       this.store.getLiquidityProviders(this.provider).map(lp => [lp.id, lp]),
     );
@@ -200,6 +202,7 @@ export class FlyoverHealthCheck implements ProviderHealthCheck {
       return {id, name: lp.name, ...nextState(previous.get(id), outcomes[i])};
     });
     this.store.setLiquidityProviders(this.provider, states);
+    return states;
   }
 }
 

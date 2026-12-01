@@ -45,6 +45,13 @@ export interface ProviderHealthCheck {
   readonly provider: string;
 
   /**
+   * Whether `check()` already applies the up/down rules, as for a provider
+   * whose status comes from parts that each follow them. The job then stores
+   * its result as is, unless the job's own time limit cuts it short.
+   */
+  readonly appliesOwnRules?: boolean;
+
+  /**
    * Checks the provider once.
    *
    * @returns Resolves when the provider is usable; rejects when it is not.

@@ -151,6 +151,34 @@ describe('Flyover health check', () => {
     expect(store.getLiquidityProviders('flyover')[1].status).to.equal('down');
   });
 
+  it('stays down while the LPs take turns passing, as each LP does', async () => {
+    answer({'lps.example.com': DEGRADED, 'lps.other.example': DEGRADED});
+    expect(await failureOf(flyoverCheck.check())).to.be.instanceOf(ProviderCheckFailure);
+
+    for (let round = 0; round < 4; round++) {
+      answer(
+        round % 2 === 0
+          ? {'lps.example.com': OK, 'lps.other.example': DEGRADED}
+          : {'lps.example.com': DEGRADED, 'lps.other.example': OK},
+      );
+      expect(await failureOf(flyoverCheck.check())).to.containDeep({reason: 'error'});
+    }
+    expect(store.getLiquidityProviders('flyover').map(lp => lp.status)).to.deepEqual([
+      'down',
+      'down',
+    ]);
+  });
+
+  it('passes the same round the first LP is up again', async () => {
+    answer({'lps.example.com': DEGRADED, 'lps.other.example': DEGRADED});
+    await failureOf(flyoverCheck.check());
+    answer({'lps.example.com': OK, 'lps.other.example': DEGRADED});
+
+    expect(await failureOf(flyoverCheck.check())).to.be.instanceOf(ProviderCheckFailure);
+    expect(await failureOf(flyoverCheck.check())).to.be.undefined();
+    expect(store.getLiquidityProviders('flyover')[0].status).to.equal('up');
+  });
+
   it('passes the discovery error on when the LP list was never read', async () => {
     const nodeDown = new Error('node down');
     getProviders.rejects(nodeDown);
