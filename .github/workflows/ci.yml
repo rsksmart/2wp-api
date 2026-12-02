@@ -1,11 +1,14 @@
-name: 2wp-api build
+name: 2wp-api CI
+
+# Checks every push and PR. Lint runs first and is fast, so a lint failure stops the job
+# before the slower compile and tests start. It builds no Docker image.
 
 on: [push, pull_request]
 
 permissions: read-all
 
 jobs:
-  checkout-and-build:
+  test:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -24,9 +27,14 @@ jobs:
         run: |
           cp .env.test .env
 
-      - name: Build & test project
-        run: |
-          npm ci
-          npm run test:all
-          npm run eslint
-          npm run only-coverage
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Compile and test
+        run: npm run test:all
+
+      - name: Coverage report
+        run: npm run only-coverage
