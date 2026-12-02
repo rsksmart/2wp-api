@@ -22,6 +22,84 @@ serviceAccount:
 
 existingSecret: ""
 
+api:
+  enabled: true
+  replicaCount: 2
+  image:
+    repository: 2wp-api
+    tag: ""
+  extraEnv: {}
+
+  service:
+    # NodePort: the ALB target group is instance-type
+    type: NodePort
+    port: 3000
+    targetPort: 3000
+
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+  startupProbe:
+    tcpSocket:
+      port: http
+    periodSeconds: 5
+    failureThreshold: 30
+  # /health checks MongoDB, Blockbook and the RSK node: readiness only, never liveness
+  readinessProbe:
+    httpGet:
+      path: /health
+      port: http
+    initialDelaySeconds: 10
+    periodSeconds: 10
+    failureThreshold: 3
+  livenessProbe:
+    tcpSocket:
+      port: http
+    initialDelaySeconds: 30
+    periodSeconds: 20
+    failureThreshold: 3
+
+  # The app ignores SIGTERM, so every rollout waits this long
+  terminationGracePeriodSeconds: 30
+  lifecycle:
+    preStop:
+      exec:
+        command: ["sleep", "5"]
+
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
+    targetMemoryUtilizationPercentage: ~
+
+  topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: topology.kubernetes.io/zone
+      whenUnsatisfiable: ScheduleAnyway
+      labelSelector:
+        matchLabels:
+          app.kubernetes.io/component: api
+
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+  targetGroupBinding:
+    enabled: false
+    targetGroupArn: ""
+    targetType: instance
+
 podSecurityContext:
   runAsNonRoot: true
   runAsUser: 1000
