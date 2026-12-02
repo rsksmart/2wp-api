@@ -22,6 +22,47 @@ serviceAccount:
 
 existingSecret: ""
 
+# Shared by the API and the daemon. PORT and HOST are set by the chart;
+# passwords come from the Secret.
+env:
+  NODE_ENV: production
+  NETWORK: testnet
+  LOG_FORMAT: json
+  LOG_LEVEL: info
+  METRICS_ENABLED: "false"
+
+  # Must match mongodb.auth.username / .database
+  RSK_DB_CONNECTION_HOST: mongodb
+  RSK_DB_CONNECTION_PORT: "27017"
+  RSK_DB_CONNECTION_USER: api-user
+  RSK_DB_CONNECTION_DATABASE: rsk
+  RSK_DB_CONNECTION_AUTH_SOURCE: rsk
+
+  RSK_NODE_HOST: https://public-node.testnet.rsk.co
+  BLOCKBOOK_URL: ""
+  FEDERATION_ADDRESSES_HISTORY: ""
+
+  SYNC_INTERVAL_TIME: "30000"
+  SYNC_MIN_DEPTH: "6"
+  # Read only on an empty database; all three must describe the same block
+  SYNC_INITIAL_BLOCK_HEIGHT: ""
+  SYNC_INITIAL_BLOCK_HASH: ""
+  SYNC_INITIAL_BLOCK_PREV_HASH: ""
+
+  BTC_CONFIRMATIONS: "100"
+  MAX_AMOUNT_ALLOWED_IN_SATOSHI: ""
+
+  ADDRESS_LIST_MAX_ITEMS: "50"
+  ADDRESS_INFO_MAX_TXIDS: "100"
+  UTXO_RESPONSE_MAX_ROWS: "1000"
+  PROVIDER_CONCURRENCY: "5"
+
+  DEPLOY_ENV: local
+  BACKOFFICE_API_URL: ""
+  BACKOFFICE_API_EMAIL: ""
+  BACKOFFICE_FLAGS_CACHE_TTL_MS: "60000"
+  BACKOFFICE_HTTP_TIMEOUT_MS: "2000"
+
 api:
   enabled: true
   replicaCount: 2
@@ -99,6 +140,25 @@ api:
     enabled: false
     targetGroupArn: ""
     targetType: instance
+
+daemon:
+  enabled: true
+  image:
+    repository: 2wp-api
+    tag: ""
+  extraEnv: {}
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 768Mi
+  terminationGracePeriodSeconds: 30
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
 
 podSecurityContext:
   runAsNonRoot: true
