@@ -1,0 +1,168 @@
+name: Pre-release
+
+# A published pre-release builds the image. This is the only workflow that builds one;
+# deploys reuse the image it pushed.
+#   vX.Y.Z-rc.N  builds the commit and pushes it to ghcr.io
+#   vX.Y.Z       reuses the image an rc built for the same commit and adds its tag;
+#                with no rc on that commit it fails, so mainnet only gets what testnet ran
+# Repo variable COPY_TO_ECR=true also copies the image to ECR.
+# Actions are pinned to SHAs with the tag in the trailing comment - bump both.
+
+on:
+  release:
+    types: [prereleased]
+
+permissions: read-all
+
+concurrency:
+  group: pre-release
+  cancel-in-progress: false
+
+env:
+  # ghcr.io needs a lowercase path; rsksmart/2wp-api already is.
+  IMAGE: ghcr.io/${{ github.repository }}
+  IMAGE_TAG: ${{ github.sha }}
+  RELEASE_TAG: ${{ github.event.release.tag_name }}
+
+jobs:
+  tag:
+    name: Check tag
+    uses: ./.github/workflows/_release-tag.yml
+    with:
+      tag: ${{ github.event.release.tag_name }}
+
+  build:
+    name: Build and push image
+    needs: tag
+    if: needs.tag.outputs.type == 'rc'
+    # arm64 runner: the clusters are Graviton, so build native instead of emulating. Keep in step with node_group_ami_type in iac-ng.
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The event's commit, not the tag - tags can move while a run waits.
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Log in to ghcr.io
+        run: echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # A second rc on the same commit finds the image the first one built.
+      - name: Check whether this commit already has an image
+        id: existing
+        run: |
+          if docker buildx imagetools inspect "$IMAGE:$IMAGE_TAG" >/dev/null 2>&1; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # GIT_COMMIT stamps the commit into an OCI label so a tag traces back to its code; the
+      # source label links the package to this repository on GitHub.
+      # --platform is explicit so an amd64 runner fails loudly instead of pushing an image the clusters can't run.
+      - name: Build and push image
+        if: steps.existing.outputs.found == 'false'
+        env:
+          DOCKER_BUILDKIT: "1"
+        run: |
+          docker build --platform linux/arm64 -f Dockerfile \
+            --build-arg GIT_COMMIT="$IMAGE_TAG" \
+            --label org.opencontainers.image.source="https://github.com/$GITHUB_REPOSITORY" \
+            -t "$IMAGE:$IMAGE_TAG" -t "$IMAGE:$RELEASE_TAG" .
+          docker push --all-tags "$IMAGE"
+
+      - name: Add the release tag to the existing image
+        if: steps.existing.outputs.found == 'true'
+        run: docker buildx imagetools create --tag "$IMAGE:$RELEASE_TAG" "$IMAGE:$IMAGE_TAG"
+
+  reuse:
+    name: Reuse the rc's image
+    needs: tag
+    if: needs.tag.outputs.type == 'final'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Log in to ghcr.io
+        run: echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Add the release tag to the rc's image
+        run: |
+          if ! docker buildx imagetools inspect "$IMAGE:$IMAGE_TAG" >/dev/null 2>&1; then
+            echo "::error::No image for $IMAGE_TAG. A final tag must sit on a commit that an rc pre-release already built and testnet ran."
+            exit 1
+          fi
+          docker buildx imagetools create --tag "$IMAGE:$RELEASE_TAG" "$IMAGE:$IMAGE_TAG"
+
+  copy-to-ecr:
+    name: Copy image to ECR
+    needs: [tag, build, reuse]
+    if: >-
+      !cancelled() && vars.COPY_TO_ECR == 'true' &&
+      (needs.build.result == 'success' || needs.reuse.result == 'success')
+    runs-on: ubuntu-24.04-arm
+    # Every environment's role can push to the shared ECR repo; use the one this release targets.
+    environment: ${{ needs.tag.outputs.staging_environment }}
+    permissions:
+      id-token: write # required for the OIDC token exchange
+      contents: read
+      packages: read
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      ECR_REGISTRY: ${{ secrets.ECR_REGISTRY }}
+      # API and daemon share the image, differing only in appmode.
+      ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+    steps:
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6.2.3
+        with:
+          role-to-assume: ${{ secrets.DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Log in to ghcr.io and ECR
+        run: |
+          echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          aws ecr get-login-password --region "$AWS_REGION" \
+            | docker login --username AWS --password-stdin "$ECR_REGISTRY"
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Copies the image ghcr.io holds for this commit; ECR never gets a second build.
+      - name: Copy the commit's image from ghcr.io
+        run: |
+          TARGET="$ECR_REGISTRY/$ECR_REPOSITORY"
+          if aws ecr describe-images --region "$AWS_REGION" \
+               --repository-name "$ECR_REPOSITORY" \
+               --image-ids imageTag="$IMAGE_TAG" >/dev/null 2>&1; then
+            echo "$TARGET:$IMAGE_TAG is already in ECR"
+          else
+            docker pull "$IMAGE:$IMAGE_TAG"
+            docker tag "$IMAGE:$IMAGE_TAG" "$TARGET:$IMAGE_TAG"
+            docker push "$TARGET:$IMAGE_TAG"
+          fi
+
+      - name: Add the release tag in ECR
+        run: |
+          manifest=$(aws ecr batch-get-image --region "$AWS_REGION" \
+            --repository-name "$ECR_REPOSITORY" \
+            --image-ids imageTag="$IMAGE_TAG" \
+            --query 'images[0].imageManifest' --output text)
+          # put-image rejects a tag that already points at this manifest, which is a no-op not a failure.
+          if ! err=$(aws ecr put-image --region "$AWS_REGION" \
+               --repository-name "$ECR_REPOSITORY" \
+               --image-tag "$RELEASE_TAG" \
+               --image-manifest "$manifest" 2>&1 >/dev/null); then
+            case "$err" in
+              *ImageAlreadyExistsException*) echo "$RELEASE_TAG already points at $IMAGE_TAG" ;;
+              *) echo "$err" >&2; exit 1 ;;
+            esac
+          fi
