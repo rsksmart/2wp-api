@@ -84,3 +84,19 @@ Image reference. Pass a dict: (dict "ctx" . "image" .Values.api.image).
     name: {{ include "app.secretName" . }}
 {{- end }}
 {{- end }}
+
+{{- define "app.alloy.fullname" -}}
+{{- printf "%s-alloy" (include "app.fullname" .) | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{- define "app.alloy.serviceAccountName" -}}
+{{- default (include "app.alloy.fullname" .) .Values.alloy.serviceAccount.name }}
+{{- end }}
+
+{{/*
+Secret holding the Loki ingest URL; its basic-auth credentials never pass
+through values or tofu.
+*/}}
+{{- define "app.alloy.secretName" -}}
+{{- default (printf "%s-loki" (include "app.alloy.fullname" .)) .Values.alloy.loki.existingSecret }}
+{{- end }}
