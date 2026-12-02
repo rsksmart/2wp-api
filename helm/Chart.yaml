@@ -9,3 +9,7 @@ keywords:
   - rootstock
   - 2wp
   - powpeg
+dependencies:
+  - name: mongodb
+    version: 0.2.1
+    condition: mongodb.enabled
