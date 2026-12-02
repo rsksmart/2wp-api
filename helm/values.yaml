@@ -1,0 +1,40 @@
+envSuffix: ""
+
+# Only a log label; the chart never addresses the cluster by name
+clusterName: ""
+
+# Service names are DNS-1035 labels and cannot start with a digit
+nameOverride: "twowp-api"
+fullnameOverride: ""
+
+image:
+  registry: 828880111490.dkr.ecr.us-east-1.amazonaws.com
+  pullPolicy: IfNotPresent
+  tag: ""
+  pullSecrets: []
+
+serviceAccount:
+  create: true
+  name: ""
+  roleArn: ""
+  annotations: {}
+  automountServiceAccountToken: false
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: false
+  capabilities:
+    drop:
+      - ALL
+
+mongodb:
+  # Off until the MongoDB subchart is added to this chart
+  enabled: false
