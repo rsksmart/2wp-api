@@ -1,0 +1,76 @@
+name: Check release tag
+
+# Checks a release tag and says where it deploys. pre-release.yml and release.yml both call
+# it, so the tag-to-environment mapping lives only here:
+#   vX.Y.Z-rc.N   pre-release -> staging-testnet   release -> testnet
+#   vX.Y.Z        pre-release -> staging-mainnet   release -> mainnet
+# Any other tag fails here, before anything builds or deploys.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag to check, such as v4.3.0-rc.1
+        required: true
+        type: string
+    outputs:
+      type:
+        description: "rc or final"
+        value: ${{ jobs.check.outputs.type }}
+      staging_environment:
+        description: GitHub Environment a pre-release with this tag deploys to
+        value: ${{ jobs.check.outputs.staging_environment }}
+      production_environment:
+        description: GitHub Environment a release with this tag deploys to
+        value: ${{ jobs.check.outputs.production_environment }}
+
+permissions: read-all
+
+jobs:
+  check:
+    name: Check tag
+    runs-on: ubuntu-latest
+    outputs:
+      type: ${{ steps.check.outputs.type }}
+      staging_environment: ${{ steps.check.outputs.staging_environment }}
+      production_environment: ${{ steps.check.outputs.production_environment }}
+    steps:
+      - name: Check the tag
+        id: check
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          # Suggested regex from https://semver.org
+          semver='^(?P<major>0|[1-9]\d*)\.(?P<minor>0|[1-9]\d*)\.(?P<patch>0|[1-9]\d*)(?:-(?P<prerelease>(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+(?P<buildmetadata>[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$'
+
+          version="${TAG#v}"
+          if [[ "$TAG" != v* ]] || ! printf '%s\n' "$version" | grep -qP "$semver"; then
+            echo "::error::Release tag '$TAG' must be 'v' followed by a valid semantic version (https://semver.org)"
+            exit 1
+          fi
+
+          core="${version%%+*}"
+          prerelease=""
+          if [[ "$core" == *-* ]]; then
+            prerelease="${core#*-}"
+          fi
+
+          if [[ -z "$prerelease" ]]; then
+            type=final
+            staging=staging-mainnet
+            production=mainnet
+          elif printf '%s\n' "$prerelease" | grep -qE '^rc(\.(0|[1-9][0-9]*))?$'; then
+            type=rc
+            staging=staging-testnet
+            production=testnet
+          else
+            echo "::error::Release tag '$TAG' has unsupported pre-release '$prerelease'; only rc or rc.N are allowed"
+            exit 1
+          fi
+
+          echo "Release tag '$TAG' is $type: pre-release deploys $staging, release deploys $production"
+          {
+            echo "type=$type"
+            echo "staging_environment=$staging"
+            echo "production_environment=$production"
+          } >> "$GITHUB_OUTPUT"
