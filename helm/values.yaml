@@ -189,5 +189,4 @@ externalSecrets:
       remoteKey: backoffice-api-password
 
 mongodb:
-  # Off until the MongoDB subchart is added to this chart
-  enabled: false
+  enabled: true
