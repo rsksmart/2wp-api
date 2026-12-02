@@ -20,6 +20,8 @@ serviceAccount:
   annotations: {}
   automountServiceAccountToken: false
 
+existingSecret: ""
+
 podSecurityContext:
   runAsNonRoot: true
   runAsUser: 1000
@@ -34,6 +36,19 @@ securityContext:
   capabilities:
     drop:
       - ALL
+
+externalSecrets:
+  enabled: false
+  apiVersion: external-secrets.io/v1beta1
+  refreshInterval: 1h
+  # Defaults to <namespace>-secret-store
+  secretStoreName: ""
+  # One missing parameter fails the whole Secret
+  apiSecrets:
+    - secretKey: RSK_DB_CONNECTION_PASSWORD
+      remoteKey: rsk-db-connection-password
+    - secretKey: BACKOFFICE_API_PASSWORD
+      remoteKey: backoffice-api-password
 
 mongodb:
   # Off until the MongoDB subchart is added to this chart
