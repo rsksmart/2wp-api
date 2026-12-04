@@ -437,6 +437,23 @@ describe('Utils: bounded HTTP client', () => {
         );
       });
 
+      it('runs the check again for every request, so a rebind is caught end to end', async () => {
+        // 203.0.113.0/24 is a documentation range: it passes the filter but
+        // routes nowhere, so the first request fails without leaving the host.
+        resolvesTo(['203.0.113.10'], ['127.0.0.1']);
+        const request = () =>
+          call({url: 'https://lp.test:8443/health', publicOnly: true}).then(
+            () => undefined,
+            (err: unknown) => err,
+          );
+
+        expect(await request()).to.not.be.instanceOf(
+          ProviderAddressNotAllowedError,
+        );
+        expect(await request()).to.be.instanceOf(ProviderAddressNotAllowedError);
+        sinon.assert.calledTwice(dns.lookup as unknown as sinon.SinonStub);
+      });
+
       it('refuses a host that rebinds to an internal address on a later connection', async () => {
         resolvesTo(['8.8.8.8'], ['127.0.0.1']);
 
