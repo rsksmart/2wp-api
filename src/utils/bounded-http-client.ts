@@ -128,9 +128,11 @@ for (const [prefix, bits] of [
   ['::1', 128],
   ['fc00::', 7],
   ['fe80::', 10],
+  ['fec0::', 10],
   ['ff00::', 8],
   // NAT64, 6to4 and Teredo embed an IPv4 address.
   ['64:ff9b::', 96],
+  ['64:ff9b:1::', 48],
   ['2002::', 16],
   ['2001::', 32],
 ] as const) {
@@ -149,7 +151,11 @@ function isPublicAddress(address: string): boolean {
  * Checks the addresses the socket will connect to, so a hostname that
  * resolves, or later rebinds, to an internal address is refused too.
  */
-const publicOnlyLookup: net.LookupFunction = (hostname, options, callback) => {
+export const publicOnlyLookup: net.LookupFunction = (
+  hostname,
+  options,
+  callback,
+) => {
   dns.lookup(hostname, {...options, all: true}, (err, addresses) => {
     if (err) {
       callback(err, '');

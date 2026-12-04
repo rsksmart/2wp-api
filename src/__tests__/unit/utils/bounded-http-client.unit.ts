@@ -1,5 +1,7 @@
+import dns from 'dns';
+import net from 'net';
 import {PassThrough} from 'stream';
-import {expect} from '@loopback/testlab';
+import {expect, sinon} from '@loopback/testlab';
 import nock from 'nock';
 import {
   fetchJsonWithBudget,
@@ -9,6 +11,7 @@ import {
   ProviderNetworkError,
   ProviderResponseTooLargeError,
   ProviderTimeoutError,
+  publicOnlyLookup,
 } from '../../../utils/bounded-http-client';
 import {
   getMetricCounter,
@@ -357,8 +360,10 @@ describe('Utils: bounded HTTP client', () => {
       '[::1]',
       '[fd00::1]',
       '[fe80::1]',
+      '[fec0::1]',
       '[::ffff:127.0.0.1]',
       '[64:ff9b::a00:5]',
+      '[64:ff9b:1::a00:5]',
     ]) {
       it(`refuses the internal address ${host}`, async () => {
         await expect(
@@ -380,6 +385,64 @@ describe('Utils: bounded HTTP client', () => {
       await expect(
         call({url: 'https://93.184.215.14/health', publicOnly: true}),
       ).to.be.fulfilledWith({status: 'ok'});
+    });
+
+    describe('the lookup a connection makes', () => {
+      afterEach(() => sinon.restore());
+
+      const resolvesTo = (...answers: string[][]) => {
+        // Typed loosely: sinon would otherwise pick dns.lookup's last overload.
+        const stub = sinon.stub(dns, 'lookup') as unknown as sinon.SinonStub;
+        answers.forEach((addresses, i) =>
+          stub.onCall(i).yields(
+            null,
+            addresses.map(address => ({address, family: net.isIP(address)})),
+          ),
+        );
+      };
+
+      const lookup = (options: dns.LookupOptions = {}) =>
+        new Promise<{address: unknown; family?: number}>((resolve, reject) => {
+          publicOnlyLookup('lp.test', options, (err, address, family) =>
+            err ? reject(err) : resolve({address, family}),
+          );
+        });
+
+      it('passes every address on when Node asks for all of them', async () => {
+        resolvesTo(['8.8.8.8', '2001:4860:4860::8888']);
+
+        await expect(lookup({all: true})).to.be.fulfilledWith({
+          address: [
+            {address: '8.8.8.8', family: 4},
+            {address: '2001:4860:4860::8888', family: 6},
+          ],
+          family: undefined,
+        });
+      });
+
+      it('passes the first address on when Node asks for one', async () => {
+        resolvesTo(['8.8.8.8', '1.1.1.1']);
+
+        await expect(lookup()).to.be.fulfilledWith({
+          address: '8.8.8.8',
+          family: 4,
+        });
+      });
+
+      it('refuses a host when any of its addresses is internal', async () => {
+        resolvesTo(['8.8.8.8', '10.0.0.5']);
+
+        await expect(lookup({all: true})).to.be.rejectedWith(
+          ProviderAddressNotAllowedError,
+        );
+      });
+
+      it('refuses a host that rebinds to an internal address on a later connection', async () => {
+        resolvesTo(['8.8.8.8'], ['127.0.0.1']);
+
+        await expect(lookup()).to.be.fulfilled();
+        await expect(lookup()).to.be.rejectedWith(ProviderAddressNotAllowedError);
+      });
     });
 
     it('is off by default', async () => {
