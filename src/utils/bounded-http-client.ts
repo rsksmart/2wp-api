@@ -1,8 +1,10 @@
 /* eslint-disable max-classes-per-file -- the error classes below are one
    concept: the failure modes this client can raise. Splitting the taxonomy
    across files would only make the classification harder to read. */
+import dns from 'dns';
 import http from 'http';
 import https from 'https';
+import net from 'net';
 import {URL} from 'url';
 import {
   MAX_PROVIDER_RESPONSE_BYTES,
@@ -63,6 +65,13 @@ export class ProviderInvalidResponseError extends BoundedHttpError {}
 /** The request never reached the provider (DNS, TCP, TLS). */
 export class ProviderNetworkError extends BoundedHttpError {}
 
+/** A `publicOnly` request pointed at an address that is not public. */
+export class ProviderAddressNotAllowedError extends BoundedHttpError {
+  constructor() {
+    super('Provider address is not a public address');
+  }
+}
+
 /** A bounded GET-for-JSON against a downstream provider. */
 export interface BoundedJsonRequest {
   /** Absolute `http:`/`https:` URL to fetch. */
@@ -90,7 +99,81 @@ export interface BoundedJsonRequest {
    * Overridable so a test can exercise a pool it fully controls.
    */
   permits?: Semaphore;
+  /**
+   * Refuse to connect unless every address the host resolves to is public.
+   * For URLs chosen by third parties, so they cannot reach internal services.
+   */
+  publicOnly?: boolean;
 }
+
+// IPv4 rules also match the IPv4-mapped IPv6 form, e.g. ::ffff:127.0.0.1.
+const nonPublicAddresses = new net.BlockList();
+for (const [prefix, bits] of [
+  ['0.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10],
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['172.16.0.0', 12],
+  ['192.0.0.0', 24],
+  ['192.168.0.0', 16],
+  ['198.18.0.0', 15],
+  ['224.0.0.0', 4],
+  ['240.0.0.0', 4],
+] as const) {
+  nonPublicAddresses.addSubnet(prefix, bits, 'ipv4');
+}
+for (const [prefix, bits] of [
+  ['::', 128],
+  ['::1', 128],
+  ['fc00::', 7],
+  ['fe80::', 10],
+  ['fec0::', 10],
+  ['ff00::', 8],
+  // NAT64, 6to4 and Teredo embed an IPv4 address.
+  ['64:ff9b::', 96],
+  ['64:ff9b:1::', 48],
+  ['2002::', 16],
+  ['2001::', 32],
+] as const) {
+  nonPublicAddresses.addSubnet(prefix, bits, 'ipv6');
+}
+
+function isPublicAddress(address: string): boolean {
+  const family = net.isIP(address);
+  return (
+    family !== 0 &&
+    !nonPublicAddresses.check(address, family === 4 ? 'ipv4' : 'ipv6')
+  );
+}
+
+/**
+ * Checks the addresses the socket will connect to, so a hostname that
+ * resolves, or later rebinds, to an internal address is refused too.
+ */
+export const publicOnlyLookup: net.LookupFunction = (
+  hostname,
+  options,
+  callback,
+) => {
+  dns.lookup(hostname, {...options, all: true}, (err, addresses) => {
+    if (err) {
+      callback(err, '');
+    } else if (!addresses.every(({address}) => isPublicAddress(address))) {
+      callback(new ProviderAddressNotAllowedError(), '');
+    } else if (options.all) {
+      callback(null, addresses);
+    } else {
+      callback(null, addresses[0].address, addresses[0].family);
+    }
+  });
+};
+
+// Their own agents, so a socket opened without the check is never reused.
+const publicOnlyAgents = {
+  'http:': new http.Agent({lookup: publicOnlyLookup}),
+  'https:': new https.Agent({lookup: publicOnlyLookup}),
+};
 
 const sleep = (ms: number): Promise<void> =>
   new Promise(resolve => {
@@ -128,6 +211,7 @@ function attempt<T>(
   timeoutMs: number,
   maxResponseBytes: number,
   headers: Record<string, string>,
+  publicOnly: boolean,
   signal?: AbortSignal,
 ): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -158,6 +242,9 @@ function attempt<T>(
       target,
       {
         method: 'GET',
+        ...(publicOnly && {
+          agent: publicOnlyAgents[target.protocol as 'http:' | 'https:'],
+        }),
         headers: {
           ...headers,
           accept: 'application/json',
@@ -280,7 +367,12 @@ function attempt<T>(
       // — visible only when no retry remains to re-check the signal.
       const preserve =
         err instanceof BoundedHttpError || err instanceof RequestCancelledError;
-      finish(preserve ? err : new ProviderNetworkError(err.message));
+      // `cause` keeps Node's error code for the health checks.
+      finish(
+        preserve
+          ? err
+          : Object.assign(new ProviderNetworkError(err.message), {cause: err}),
+      );
     });
 
     request.end();
@@ -320,6 +412,7 @@ function attempt<T>(
  * @throws {ProviderHttpStatusError} If the provider answers non-2xx (redirects included).
  * @throws {ProviderInvalidResponseError} If the response is not JSON.
  * @throws {ProviderNetworkError} If the request never completed.
+ * @throws {ProviderAddressNotAllowedError} If `publicOnly` is set and the host is not public.
  * @throws {PermitRejectedError} If the provider pool and its queue are both full.
  */
 export async function fetchJsonWithBudget<T = unknown>(
@@ -341,6 +434,11 @@ export async function fetchJsonWithBudget<T = unknown>(
       `Unsupported provider URL protocol: ${target.protocol}`,
     );
   }
+  // Node skips the lookup for an IP literal, so it is checked here.
+  const literalIp = target.hostname.replace(/^\[|\]$/g, '');
+  if (req.publicOnly && net.isIP(literalIp) && !isPublicAddress(literalIp)) {
+    throw new ProviderAddressNotAllowedError();
+  }
 
   const signal = getRequestSignal();
 
@@ -361,6 +459,7 @@ export async function fetchJsonWithBudget<T = unknown>(
           timeoutMs,
           maxResponseBytes,
           req.headers ?? {},
+          req.publicOnly ?? false,
           signal,
         );
       } catch (err) {

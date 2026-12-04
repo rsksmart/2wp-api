@@ -5,13 +5,15 @@ import {
 } from '../../config/resource-budgets';
 import {getLogger, Logger} from '../../utils/logger';
 import {failureReason} from './failure-reason';
-import {
-  HealthFailureReason,
-  ProviderCheckFailure,
-  ProviderHealthCheck,
-} from './provider-health-check';
+import {HealthFailureReason, ProviderHealthCheck} from './provider-health-check';
 import {ProviderHealthStore} from './provider-health.store';
-import {nextState, ProviderHealthState, ProviderHealthStatus} from './status-rules';
+import {
+  nextState,
+  ProviderHealthState,
+  ProviderHealthStatus,
+  settledState,
+} from './status-rules';
+import {withinTimeLimit} from './time-limit';
 
 /**
  * Checks every provider on a timer and stores the result, so `/health` can
@@ -20,6 +22,8 @@ import {nextState, ProviderHealthState, ProviderHealthStatus} from './status-rul
  * The first round runs as soon as the job starts, then one round every
  * interval. Each check gets its own time limit; a check still running when the
  * limit passes is counted as a `timeout` failure and left to finish on its own.
+ * The up/down rules are applied to each result, except for a check that
+ * applies them itself and finished in time.
  * A status change is logged once, not on every check.
  */
 export class ProviderHealthJob implements LifeCycleObserver {
@@ -101,41 +105,36 @@ export class ProviderHealthJob implements LifeCycleObserver {
     const startedAt = Date.now();
     let reason: HealthFailureReason | null = null;
     let error: unknown;
+    let finished = false;
+    const timeLimit = new AbortController();
+    // Async, so a check that throws instead of rejecting is still recorded.
+    const work = (async () => check.check(timeLimit.signal))();
+    // Registered before the time limit's own handlers, so it has run by the
+    // time a result from `work` reaches the catch below.
+    const markFinished = () => {
+      finished = true;
+    };
+    work.then(markFinished, markFinished);
     try {
-      await this.withinTimeLimit(check.check());
+      await withinTimeLimit(work, this.timeoutMs, 'The check');
     } catch (err) {
       error = err;
       reason = failureReason(err);
     }
+    if (!finished) {
+      timeLimit.abort();
+    }
     const checkedAt = new Date();
     const previous = this.store.get(check.provider);
-    const state = nextState(previous, {
-      reason,
-      durationMs: checkedAt.getTime() - startedAt,
-      checkedAt,
-    });
+    const outcome = {reason, durationMs: checkedAt.getTime() - startedAt, checkedAt};
+    const state =
+      check.appliesOwnRules && finished
+        ? settledState(previous, outcome)
+        : nextState(previous, outcome);
     this.store.set(check.provider, state);
     // Before its first check, a provider counts as up, so only a provider
     // that starts out down is logged.
     this.logIfStatusChanged(check.provider, previous?.status ?? 'up', state, error);
-  }
-
-  /** Rejects with a `timeout` failure if `work` takes longer than the limit. */
-  private withinTimeLimit(work: Promise<void>): Promise<void> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeLimit = new Promise<never>((_, reject) => {
-      timer = setTimeout(
-        () =>
-          reject(
-            new ProviderCheckFailure(
-              'timeout',
-              `The check took longer than ${this.timeoutMs} ms`,
-            ),
-          ),
-        this.timeoutMs,
-      );
-    });
-    return Promise.race([work, timeLimit]).finally(() => clearTimeout(timer));
   }
 
   private logIfStatusChanged(

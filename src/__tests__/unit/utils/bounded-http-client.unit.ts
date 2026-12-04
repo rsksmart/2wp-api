@@ -1,13 +1,17 @@
+import dns from 'dns';
+import net from 'net';
 import {PassThrough} from 'stream';
-import {expect} from '@loopback/testlab';
+import {expect, sinon} from '@loopback/testlab';
 import nock from 'nock';
 import {
   fetchJsonWithBudget,
+  ProviderAddressNotAllowedError,
   ProviderHttpStatusError,
   ProviderInvalidResponseError,
   ProviderNetworkError,
   ProviderResponseTooLargeError,
   ProviderTimeoutError,
+  publicOnlyLookup,
 } from '../../../utils/bounded-http-client';
 import {
   getMetricCounter,
@@ -341,6 +345,129 @@ describe('Utils: bounded HTTP client', () => {
       await expect(call({url: 'file:///etc/passwd'})).to.be.rejectedWith(
         ProviderNetworkError,
       );
+    });
+  });
+
+  describe('publicOnly', () => {
+    for (const host of [
+      '127.0.0.1',
+      '10.0.0.5',
+      '172.16.0.1',
+      '192.168.1.1',
+      '169.254.169.254',
+      '100.64.0.1',
+      '0.0.0.0',
+      '[::1]',
+      '[fd00::1]',
+      '[fe80::1]',
+      '[fec0::1]',
+      '[::ffff:127.0.0.1]',
+      '[64:ff9b::a00:5]',
+      '[64:ff9b:1::a00:5]',
+    ]) {
+      it(`refuses the internal address ${host}`, async () => {
+        await expect(
+          call({url: `https://${host}:8443/health`, publicOnly: true}),
+        ).to.be.rejectedWith(ProviderAddressNotAllowedError);
+      });
+    }
+
+    it('refuses a hostname that resolves to an internal address', async () => {
+      // nock does not intercept DNS, so the real lookup of localhost runs.
+      await expect(
+        call({url: 'https://localhost:8443/health', publicOnly: true}),
+      ).to.be.rejectedWith(ProviderAddressNotAllowedError);
+    });
+
+    it('allows a public address', async () => {
+      nock('https://93.184.215.14').get('/health').reply(200, {status: 'ok'});
+
+      await expect(
+        call({url: 'https://93.184.215.14/health', publicOnly: true}),
+      ).to.be.fulfilledWith({status: 'ok'});
+    });
+
+    describe('the lookup a connection makes', () => {
+      afterEach(() => sinon.restore());
+
+      const resolvesTo = (...answers: string[][]) => {
+        // Typed loosely: sinon would otherwise pick dns.lookup's last overload.
+        const stub = sinon.stub(dns, 'lookup') as unknown as sinon.SinonStub;
+        answers.forEach((addresses, i) =>
+          stub.onCall(i).yields(
+            null,
+            addresses.map(address => ({address, family: net.isIP(address)})),
+          ),
+        );
+      };
+
+      const lookup = (options: dns.LookupOptions = {}) =>
+        new Promise<{address: unknown; family?: number}>((resolve, reject) => {
+          publicOnlyLookup('lp.test', options, (err, address, family) =>
+            err ? reject(err) : resolve({address, family}),
+          );
+        });
+
+      it('passes every address on when Node asks for all of them', async () => {
+        resolvesTo(['8.8.8.8', '2001:4860:4860::8888']);
+
+        await expect(lookup({all: true})).to.be.fulfilledWith({
+          address: [
+            {address: '8.8.8.8', family: 4},
+            {address: '2001:4860:4860::8888', family: 6},
+          ],
+          family: undefined,
+        });
+      });
+
+      it('passes the first address on when Node asks for one', async () => {
+        resolvesTo(['8.8.8.8', '1.1.1.1']);
+
+        await expect(lookup()).to.be.fulfilledWith({
+          address: '8.8.8.8',
+          family: 4,
+        });
+      });
+
+      it('refuses a host when any of its addresses is internal', async () => {
+        resolvesTo(['8.8.8.8', '10.0.0.5']);
+
+        await expect(lookup({all: true})).to.be.rejectedWith(
+          ProviderAddressNotAllowedError,
+        );
+      });
+
+      it('runs the check again for every request, so a rebind is caught end to end', async () => {
+        // 203.0.113.0/24 is a documentation range: it passes the filter but
+        // routes nowhere, so the first request fails without leaving the host.
+        resolvesTo(['203.0.113.10'], ['127.0.0.1']);
+        const request = () =>
+          call({url: 'https://lp.test:8443/health', publicOnly: true}).then(
+            () => undefined,
+            (err: unknown) => err,
+          );
+
+        expect(await request()).to.not.be.instanceOf(
+          ProviderAddressNotAllowedError,
+        );
+        expect(await request()).to.be.instanceOf(ProviderAddressNotAllowedError);
+        sinon.assert.calledTwice(dns.lookup as unknown as sinon.SinonStub);
+      });
+
+      it('refuses a host that rebinds to an internal address on a later connection', async () => {
+        resolvesTo(['8.8.8.8'], ['127.0.0.1']);
+
+        await expect(lookup()).to.be.fulfilled();
+        await expect(lookup()).to.be.rejectedWith(ProviderAddressNotAllowedError);
+      });
+    });
+
+    it('is off by default', async () => {
+      nock('https://10.0.0.5').get('/health').reply(200, {status: 'ok'});
+
+      await expect(
+        call({url: 'https://10.0.0.5/health'}),
+      ).to.be.fulfilledWith({status: 'ok'});
     });
   });
 });

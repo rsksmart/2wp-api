@@ -9,12 +9,15 @@ import {
 /** A provider check whose next answer the test decides. */
 class FakeCheck implements ProviderHealthCheck {
   calls = 0;
+  appliesOwnRules = false;
+  signal?: AbortSignal;
   answer: () => Promise<void> = () => Promise.resolve();
 
   constructor(readonly provider: string) {}
 
-  check(): Promise<void> {
+  check(signal?: AbortSignal): Promise<void> {
     this.calls += 1;
+    this.signal = signal;
     return this.answer();
   }
 }
@@ -88,6 +91,25 @@ describe('Provider health: background job', () => {
       expect(result.durationMs).to.be.greaterThanOrEqual(45);
     });
 
+    it('aborts the signal of a check over the time limit, and only of that one', async () => {
+      await job.runRound();
+      expect(powpeg.signal!.aborted).to.be.false();
+
+      powpeg.answer = never;
+      await job.runRound();
+      expect(powpeg.signal!.aborted).to.be.true();
+    });
+
+    it('stores a check that throws instead of rejecting as down', async () => {
+      powpeg.answer = () => {
+        throw new Error('boom');
+      };
+
+      await job.runRound();
+
+      expect(store.get('powpeg')).to.containDeep({status: 'down', reason: 'error'});
+    });
+
     it('records when the check ended and how long it took', async () => {
       const before = Date.now();
 
@@ -130,6 +152,36 @@ describe('Provider health: background job', () => {
       }
 
       expect(statuses).to.deepEqual(['up', 'up', 'up', 'down', 'down', 'up']);
+    });
+
+    it('stores the result of a check that applies the rules itself as is', async () => {
+      powpeg.appliesOwnRules = true;
+      const statuses: string[] = [];
+      for (const answer of [undefined, refused, refused, undefined]) {
+        powpeg.answer = answer ?? (() => Promise.resolve());
+        // eslint-disable-next-line no-await-in-loop
+        await job.runRound();
+        statuses.push(store.get('powpeg')!.status);
+      }
+
+      expect(statuses).to.deepEqual(['up', 'down', 'down', 'up']);
+      expect(store.get('powpeg')!.since).to.eql(store.get('powpeg')!.checkedAt);
+    });
+
+    it('still applies the rules when the time limit cuts such a check short', async () => {
+      powpeg.appliesOwnRules = true;
+      await job.runRound();
+      powpeg.answer = never;
+
+      const statuses: string[] = [];
+      for (let round = 0; round < 3; round++) {
+        // eslint-disable-next-line no-await-in-loop
+        await job.runRound();
+        statuses.push(store.get('powpeg')!.status);
+      }
+
+      expect(statuses).to.deepEqual(['up', 'up', 'down']);
+      expect(store.get('powpeg')!.reason).to.equal('timeout');
     });
 
     it('logs a change once, not every check', async () => {
