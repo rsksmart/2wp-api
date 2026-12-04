@@ -173,6 +173,8 @@ export class FlyoverHealthCheck implements ProviderHealthCheck {
         // The next round is the retry.
         maxRetries: 0,
         permits: flyoverLpPermits,
+        // The URL is registered by the LP, so it must not reach internal hosts.
+        publicOnly: true,
       });
       // The LP server answers 200 with `degraded` when a dependency is down.
       if (body?.status !== 'ok') {

@@ -3,6 +3,7 @@ import {expect} from '@loopback/testlab';
 import nock from 'nock';
 import {
   fetchJsonWithBudget,
+  ProviderAddressNotAllowedError,
   ProviderHttpStatusError,
   ProviderInvalidResponseError,
   ProviderNetworkError,
@@ -341,6 +342,52 @@ describe('Utils: bounded HTTP client', () => {
       await expect(call({url: 'file:///etc/passwd'})).to.be.rejectedWith(
         ProviderNetworkError,
       );
+    });
+  });
+
+  describe('publicOnly', () => {
+    for (const host of [
+      '127.0.0.1',
+      '10.0.0.5',
+      '172.16.0.1',
+      '192.168.1.1',
+      '169.254.169.254',
+      '100.64.0.1',
+      '0.0.0.0',
+      '[::1]',
+      '[fd00::1]',
+      '[fe80::1]',
+      '[::ffff:127.0.0.1]',
+      '[64:ff9b::a00:5]',
+    ]) {
+      it(`refuses the internal address ${host}`, async () => {
+        await expect(
+          call({url: `https://${host}:8443/health`, publicOnly: true}),
+        ).to.be.rejectedWith(ProviderAddressNotAllowedError);
+      });
+    }
+
+    it('refuses a hostname that resolves to an internal address', async () => {
+      // nock does not intercept DNS, so the real lookup of localhost runs.
+      await expect(
+        call({url: 'https://localhost:8443/health', publicOnly: true}),
+      ).to.be.rejectedWith(ProviderAddressNotAllowedError);
+    });
+
+    it('allows a public address', async () => {
+      nock('https://93.184.215.14').get('/health').reply(200, {status: 'ok'});
+
+      await expect(
+        call({url: 'https://93.184.215.14/health', publicOnly: true}),
+      ).to.be.fulfilledWith({status: 'ok'});
+    });
+
+    it('is off by default', async () => {
+      nock('https://10.0.0.5').get('/health').reply(200, {status: 'ok'});
+
+      await expect(
+        call({url: 'https://10.0.0.5/health'}),
+      ).to.be.fulfilledWith({status: 'ok'});
     });
   });
 });
