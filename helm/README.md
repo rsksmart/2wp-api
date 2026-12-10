@@ -19,15 +19,38 @@ Provisioned by `environments/twowp-app/2wp-api/k8s/<env>` in iac-ng:
   every entry is seeded with `PLACEHOLDER` and must hold a real value before install
 - an ALB target group (`tofu output loadbalancer`)
 
-## Install (dev)
+## Deploy
+
+Releases deploy themselves; the tag picks the cluster:
+
+| Release | `-rc` tag | Cluster | Workflow |
+|---|---|---|---|
+| pre-release | yes | `atlas-staging-testnet` | `deploy-staging.yml` |
+| pre-release | no | `atlas-staging-mainnet` | `deploy-staging.yml` |
+| full release | yes | `atlas-testnet` | `deploy-production.yml` |
+| full release | no | `atlas-mainnet` | `deploy-production.yml` |
+
+Each cluster runs one release in the `2wp-api` namespace, configured by
+`values-<env>.yaml`. The examples below use staging-testnet; swap the suffix
+for the other clusters.
+
+By hand, e.g. to try a chart change before cutting a release:
 
 ```sh
-aws-vault exec iov-twowp-app -- aws eks update-kubeconfig --name twowp-api-dev --region us-east-1
+aws-vault exec iov-twowp-app -- aws eks update-kubeconfig --name atlas-staging-testnet --region us-east-1
 
 helm dependency build ./helm
+account=$(aws-vault exec iov-twowp-app -- aws sts get-caller-identity --query Account --output text)
 aws-vault exec iov-twowp-app -- \
-  helm upgrade --install 2wp-api ./helm -n 2wp-api-dev -f ./helm/values-dev.yaml
+  helm upgrade --install 2wp-api ./helm -n 2wp-api -f ./helm/values-staging-testnet.yaml \
+    --set global.awsAccountId="$account" \
+    --set image.registry="$account.dkr.ecr.us-east-1.amazonaws.com" \
+    --set api.image.tag=staging-testnet --set daemon.image.tag=staging-testnet
 ```
+
+The account ID stays out of the repo: ARNs in the values files reference
+`global.awsAccountId`, and rendering fails if it's unset. CI takes it from
+`sts get-caller-identity` under the deploy role.
 
 Prefix the `kubectl` and `helm` commands below with `aws-vault exec iov-twowp-app --`,
 or open a shell with `aws-vault exec iov-twowp-app` first.
@@ -35,8 +58,9 @@ or open a shell with `aws-vault exec iov-twowp-app` first.
 Verify:
 
 ```sh
-kubectl get externalsecret,pods,targetgroupbinding -n 2wp-api-dev
-curl -s https://api.dev.2wp.rootstock.io/health | jq
+kubectl get externalsecret,pods,targetgroupbinding -n 2wp-api
+kubectl port-forward -n 2wp-api svc/twowp-api-staging-testnet 3000:3000 &
+curl -s localhost:3000/health | jq
 ```
 
 ## Logs
@@ -45,23 +69,23 @@ Workloads are labelled by component (`api`, `daemon`, `database`):
 
 ```sh
 # API (follow, JSON lines)
-kubectl logs -n 2wp-api-dev deploy/twowp-api-dev -f
+kubectl logs -n 2wp-api deploy/twowp-api-staging-testnet -f
 
 # sync daemon
-kubectl logs -n 2wp-api-dev deploy/twowp-api-dev-daemon -f
+kubectl logs -n 2wp-api deploy/twowp-api-staging-testnet-daemon -f
 
 # MongoDB
-kubectl logs -n 2wp-api-dev mongodb-0 -f
+kubectl logs -n 2wp-api mongodb-0 -f
 
 # everything in the release, prefixed by pod
-kubectl logs -n 2wp-api-dev -l app.kubernetes.io/instance=2wp-api -f --prefix --max-log-requests 10
+kubectl logs -n 2wp-api -l app.kubernetes.io/instance=2wp-api -f --prefix --max-log-requests 10
 
 # only errors and warnings from the API and the daemon
-kubectl logs -n 2wp-api-dev -l app.kubernetes.io/name=twowp-api -f --prefix \
+kubectl logs -n 2wp-api -l app.kubernetes.io/name=twowp-api -f --prefix \
   | grep -E '"level":"(error|warn)"'
 
 # the previous container's log after a restart
-kubectl logs -n 2wp-api-dev deploy/twowp-api-dev --previous
+kubectl logs -n 2wp-api deploy/twowp-api-staging-testnet --previous
 ```
 
 Readable output: pipe through `jq -r '[.timestamp,.level,.name,(.message // .errorMessage)] | @tsv'`.
@@ -69,7 +93,7 @@ Readable output: pipe through `jq -r '[.timestamp,.level,.name,(.message // .err
 Sync progress (the daemon writes one `syncstatuses` document per RSK block):
 
 ```sh
-kubectl exec -n 2wp-api-dev mongodb-0 -- sh -c 'mongosh --quiet \
+kubectl exec -n 2wp-api mongodb-0 -- sh -c 'mongosh --quiet \
   -u "$MONGO_APP_USERNAME" -p "$MONGO_APP_PASSWORD" --authenticationDatabase rsk rsk \
   --eval "db.syncstatuses.find().sort({rskBlockHeight:-1}).limit(1).next().rskBlockHeight"'
 ```
