@@ -53,11 +53,15 @@ jobs:
 
       # Namespace and secret store come from iac-ng, hence no --create-namespace.
       # Long timeout: the app ignores SIGTERM and readiness waits on Blockbook and the RSK node.
+      # The values files template the account ID into their ARNs; take it from the deploy role rather than the repo.
       - name: Helm upgrade
         run: |
+          AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          echo "::add-mask::$AWS_ACCOUNT_ID"
           helm upgrade --install 2wp-api ./helm \
             --namespace 2wp-api \
             -f "$VALUES_FILE" \
+            --set global.awsAccountId="$AWS_ACCOUNT_ID" \
             --set image.registry="$ECR_REGISTRY" \
             --set api.image.repository="$ECR_REPOSITORY" \
             --set api.image.tag="$IMAGE_TAG" \

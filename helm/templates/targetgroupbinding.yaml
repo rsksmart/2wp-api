@@ -9,7 +9,7 @@ spec:
   serviceRef:
     name: {{ include "app.fullname" . }}
     port: {{ .Values.api.service.port }}
-  targetGroupARN: {{ .Values.api.targetGroupBinding.targetGroupArn }}
+  targetGroupARN: {{ tpl .Values.api.targetGroupBinding.targetGroupArn . }}
   {{- with .Values.api.targetGroupBinding.targetType }}
   targetType: {{ . }}
   {{- end }}

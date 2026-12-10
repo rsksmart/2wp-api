@@ -1,0 +1,58 @@
+name: Deploy production
+run-name: Deploy ${{ github.event.release.tag_name }} to production
+
+# A full release builds at that tag and rolls one cluster: `-rc` to testnet, anything else to mainnet. Pre-releases go through deploy-staging.yml instead.
+# The two deploy ifs are a predicate and its negation, so exactly one fires - change them together.
+# Config comes from the testnet / mainnet GitHub Environments, whose names the deploy roles trust. Auth is OIDC.
+
+on:
+  release:
+    # Publishing a full release, or promoting a pre-release to one
+    types: [released]
+
+permissions: read-all
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build image
+    # Deploy jobs need this one, so they skip when it does.
+    if: github.event.release.prerelease == false
+    permissions:
+      id-token: write # required for the OIDC token exchange in the called workflow
+      contents: read
+    uses: ./.github/workflows/build-image.yml
+    with:
+      environment: ${{ contains(github.event.release.tag_name, '-rc') && 'testnet' || 'mainnet' }}
+      env_tag: ${{ contains(github.event.release.tag_name, '-rc') && 'testnet' || 'mainnet' }}
+    secrets: inherit
+
+  deploy-testnet:
+    name: Helm upgrade (testnet)
+    if: contains(github.event.release.tag_name, '-rc')
+    needs: [build]
+    permissions:
+      id-token: write # required for the OIDC token exchange in the called workflow
+      contents: read
+    uses: ./.github/workflows/deploy-chart.yml
+    with:
+      environment: testnet
+      values: helm/values-testnet.yaml
+    secrets: inherit
+
+  deploy-mainnet:
+    name: Helm upgrade (mainnet)
+    # Negation of the above - release candidates stay off mainnet.
+    if: ${{ !contains(github.event.release.tag_name, '-rc') }}
+    needs: [build]
+    permissions:
+      id-token: write # required for the OIDC token exchange in the called workflow
+      contents: read
+    uses: ./.github/workflows/deploy-chart.yml
+    with:
+      environment: mainnet
+      values: helm/values-mainnet.yaml
+    secrets: inherit

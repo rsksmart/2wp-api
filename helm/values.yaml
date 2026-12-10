@@ -7,8 +7,14 @@ clusterName: ""
 nameOverride: "twowp-api"
 fullnameOverride: ""
 
+# Kept out of the repo; the deploy workflow sets it from `aws sts get-caller-identity`.
+# ARNs in values-<env>.yaml reference it and are rendered through tpl.
+global:
+  awsAccountId: ""
+
 image:
-  registry: 828880111490.dkr.ecr.us-east-1.amazonaws.com
+  # Set by the deploy workflow from the ECR_REGISTRY secret
+  registry: ""
   pullPolicy: IfNotPresent
   tag: ""
   pullSecrets: []
@@ -42,7 +48,7 @@ env:
   BLOCKBOOK_URL: ""
   FEDERATION_ADDRESSES_HISTORY: ""
 
-  SYNC_INTERVAL_TIME: "30000"
+  SYNC_INTERVAL_TIME: "2000"
   SYNC_MIN_DEPTH: "6"
   # Read only on an empty database; all three must describe the same block
   SYNC_INITIAL_BLOCK_HEIGHT: ""
@@ -52,7 +58,7 @@ env:
   BTC_CONFIRMATIONS: "100"
   MAX_AMOUNT_ALLOWED_IN_SATOSHI: ""
 
-  ADDRESS_LIST_MAX_ITEMS: "50"
+  ADDRESS_LIST_MAX_ITEMS: "120"
   ADDRESS_INFO_MAX_TXIDS: "100"
   UTXO_RESPONSE_MAX_ROWS: "1000"
   PROVIDER_CONCURRENCY: "5"

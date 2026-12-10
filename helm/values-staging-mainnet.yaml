@@ -39,7 +39,7 @@ api:
     enabled: false
   targetGroupBinding:
     enabled: true
-    targetGroupArn: arn:aws:elasticloadbalancing:us-east-1:828880111490:targetgroup/atlas-staging-mainnet-api-sm/695cef509b1695ff
+    targetGroupArn: 'arn:aws:elasticloadbalancing:us-east-1:{{ required "global.awsAccountId is required" .Values.global.awsAccountId }}:targetgroup/atlas-staging-mainnet-api-sm/695cef509b1695ff'
 
 daemon:
   enabled: true
@@ -67,7 +67,7 @@ mongodb:
     storageClassParameters:
       type: gp3
       encrypted: "true"
-      kmsKeyId: arn:aws:kms:us-east-1:828880111490:key/1d768121-56ce-4a93-b702-14a309934638
+      kmsKeyId: 'arn:aws:kms:us-east-1:{{ required "global.awsAccountId is required" .Values.global.awsAccountId }}:key/1d768121-56ce-4a93-b702-14a309934638'
   # Trimmed from subchart defaults so everything fits one node
   resources:
     requests:
