@@ -1,0 +1,64 @@
+discovery.docker "containers" {
+  host = "unix:///var/run/docker.sock"
+  refresh_interval = "5s"
+}
+
+discovery.relabel "twp_api" {
+  targets = discovery.docker.containers.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/pp-api-loopback"
+    action        = "keep"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+
+  rule {
+    target_label = "job"
+    replacement  = "docker"
+  }
+
+  rule {
+    target_label = "host"
+    replacement  = sys.env("HOSTNAME")
+  }
+}
+
+loki.source.docker "twp_api" {
+  host          = "unix:///var/run/docker.sock"
+  targets       = discovery.relabel.twp_api.output
+  relabel_rules = discovery.relabel.twp_api.rules
+  forward_to    = [loki.process.pino.receiver]
+}
+
+// Pino emits JSON with a string `level` (see src/utils/logger.ts).
+// Promote level to a label and keep the trace id as structured metadata.
+loki.process "pino" {
+  stage.json {
+    expressions = {
+      level   = "level",
+      traceId = "traceId",
+    }
+  }
+
+  stage.labels {
+    values = { level = "" }
+  }
+
+  stage.structured_metadata {
+    values = { traceId = "" }
+  }
+
+  forward_to = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

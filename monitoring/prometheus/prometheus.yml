@@ -1,0 +1,15 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  # The API listens on `PORT` (3000 when unset). If `.env` sets another port,
+  # change the target to match.
+  - job_name: local_2wp_api
+    metrics_path: /internal/metrics
+    static_configs:
+      - targets: ["api:3000"]
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

@@ -40,7 +40,9 @@
     "prestart": "npm run rebuild",
     "start": "node -r source-map-support/register .",
     "start-api": "npm run start -- --appmode=API",
-    "start-daemon": "npm run start -- --appmode=DAEMON"
+    "start-daemon": "npm run start -- --appmode=DAEMON",
+    "docker:up:monitoring": "docker compose -f docker-compose.yml -f docker-compose.monitoring.yml up --build -d",
+    "docker:down:monitoring": "docker compose -f docker-compose.yml -f docker-compose.monitoring.yml down"
   },
   "repository": {
     "type": "git",
