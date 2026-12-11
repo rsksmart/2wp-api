@@ -3773,8 +3773,8 @@
             "type": "loki",
             "uid": "${DS_LOKI}"
           },
-          "expr": "sum by (detected_level) (count_over_time({job=\"docker\", container=\"pp-api-loopback\"} | detected_level=~\"$log_level\" |~ \"(?i)$search\" [$__auto]))",
-          "legendFormat": "{{detected_level}}",
+           "expr": "sum by (level) (count_over_time({job=\"docker\", container=\"pp-api-loopback\"} | level=~\"$log_level\" |~ \"(?i)$search\" [$__auto]))",
+           "legendFormat": "{{level}}"
           "queryType": "range",
           "refId": "A"
         }
