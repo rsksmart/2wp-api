@@ -70,6 +70,8 @@ docker-compose up -d
 
 The API container connects to Mongo using the `pp-api-db` service name (already set in `docker-compose.yml`); a local (non-Docker) API process should use `RSK_DB_CONNECTION_HOST=localhost` instead.
 
+To also run Prometheus, Loki, Alloy and Grafana with the API's dashboard, use `npm run docker:up:monitoring`. See [Monitoring stack (optional)](../README.md#monitoring-stack-optional).
+
 ## Build & run
 
 ```sh
