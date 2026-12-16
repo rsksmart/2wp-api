@@ -61,11 +61,11 @@ remainder camelCases to one of them, or that matches no boolean flag, is
 served as a flag of its own.
 
 The same retrieval asks for the backoffice providers (`include=providers`) and
-merges each one the same way, under its lowercased key (e.g. `boltz`), carrying
+merges each one the same way, under its lowercased key (e.g. `flyover`), carrying
 the pairs it can serve in a nested `pairs` array:
 
 ```json
-{"name": "boltz", "value": "enabled", "pairs": [
+{"name": "flyover", "value": "enabled", "pairs": [
   {"fromNetwork": "BITCOIN", "toNetwork": "ROOTSTOCK",
    "fromToken": "BTC", "toToken": "RBTC", "enabled": true}
 ]}
