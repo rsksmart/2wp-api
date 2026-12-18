@@ -257,15 +257,15 @@ describe('Service: BackofficeFeatureFlagsService', () => {
       const providers = await retrieveProviders([
         {
           id: 3,
-          key: 'BOLTZ',
-          displayName: 'Boltz',
+          key: 'FLYOVER',
+          displayName: 'Flyover',
           enabled: true,
           pairs: [pair({id: 9}), pair({id: 10, fromToken: 'RBTC', enabled: false})],
         },
       ]);
       expect(providers).to.eql([
         {
-          key: 'BOLTZ',
+          key: 'FLYOVER',
           enabled: true,
           pairs: [
             {
@@ -305,9 +305,9 @@ describe('Service: BackofficeFeatureFlagsService', () => {
       const providers = await retrieveProviders([
         {id: 1, key: 'MOCK', enabled: 'yes', pairs: []},
         {id: 2, enabled: true, pairs: []},
-        {id: 3, key: 'BOLTZ', enabled: true, pairs: []},
+        {id: 3, key: 'FLYOVER', enabled: true, pairs: []},
       ]);
-      expect(providers).to.eql([{key: 'BOLTZ', enabled: true, pairs: []}]);
+      expect(providers).to.eql([{key: 'FLYOVER', enabled: true, pairs: []}]);
     });
 
     it('resolves an empty provider list when the payload carries none', async () => {
@@ -397,25 +397,25 @@ describe('Service: BackofficeFeatureFlagsService', () => {
       const merged = applyProviderFlags([], {
         flags: {},
         providers: [
-          {key: 'BOLTZ', enabled: true, pairs},
+          {key: 'FLYOVER', enabled: true, pairs},
           {key: 'CHANGELLY', enabled: false, pairs: []},
         ],
       });
       const byName = new Map(merged.map(feature => [feature.name, feature]));
       expect(merged.length).to.equal(2);
-      expect(byName.get('boltz')?.value).to.equal('enabled');
-      expect(byName.get('boltz')).to.have.property('pairs', pairs);
+      expect(byName.get('flyover')?.value).to.equal('enabled');
+      expect(byName.get('flyover')).to.have.property('pairs', pairs);
       expect(byName.get('changelly')?.value).to.equal('disabled');
       expect(byName.get('changelly')).to.have.property('pairs', []);
     });
 
     it('nests the pairs on a locally stored feature carrying the provider name', () => {
       const local = new FeaturesDbDataModel();
-      local.name = 'boltz';
+      local.name = 'flyover';
       local.value = 'disabled';
       const merged = applyProviderFlags([local], {
         flags: {},
-        providers: [{key: 'BOLTZ', enabled: true, pairs: []}],
+        providers: [{key: 'FLYOVER', enabled: true, pairs: []}],
       });
       expect(merged.length).to.equal(1);
       expect(merged[0].value).to.equal('enabled');

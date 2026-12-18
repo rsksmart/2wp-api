@@ -117,7 +117,7 @@ import { BackofficeFeatureFlagsService } from '../../services/backoffice-feature
         getProviderFlags.resolves({
           flags: {},
           providers: [
-            {key: 'BOLTZ', displayName: 'Boltz', enabled: true, pairs},
+            {key: 'FLYOVER', displayName: 'Flyover', enabled: true, pairs},
             {key: 'CHANGELLY', displayName: 'Changelly', enabled: false, pairs: []},
           ],
         });
@@ -126,8 +126,8 @@ import { BackofficeFeatureFlagsService } from '../../services/backoffice-feature
         let result = await context.result;
         const features = <Array<FeaturesDbDataModel & {pairs?: unknown}>>JSON.parse(result.payload);
         const byName = new Map(features.map(feature => [feature.name, feature]));
-        expect(byName.get('boltz')?.value).to.equal('enabled');
-        expect(byName.get('boltz')?.pairs).to.eql(pairs);
+        expect(byName.get('flyover')?.value).to.equal('enabled');
+        expect(byName.get('flyover')?.pairs).to.eql(pairs);
         expect(byName.get('changelly')?.value).to.equal('disabled');
         expect(byName.get('changelly')?.pairs).to.eql([]);
       });
