@@ -10,5 +10,5 @@ reclaimPolicy: Delete
 volumeBindingMode: WaitForFirstConsumer
 allowVolumeExpansion: true
 parameters:
-  {{- toYaml .Values.persistence.storageClassParameters | nindent 2 }}
+  {{- tpl (toYaml .Values.persistence.storageClassParameters) . | nindent 2 }}
 {{- end }}
