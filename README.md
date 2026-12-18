@@ -135,6 +135,25 @@ The API will be accessible at `http://localhost:3000` and will automatically con
 
 **Note**: When running in Docker, the API uses `pp-api-db` as the MongoDB host (configured in docker-compose.yml). For local development without Docker, use `localhost`.
 
+### Monitoring stack (optional)
+
+`docker-compose.monitoring.yml` runs a local copy of the infra observability stack next to the API and MongoDB, so metrics, logs and dashboard changes can be tested without the shared infra. It is opt-in: `docker-compose up` does not start it.
+
+```bash
+npm run docker:up:monitoring     # stop with: npm run docker:down:monitoring
+```
+
+| Service | URL | Purpose |
+|---------|-----|---------|
+| Grafana | http://localhost:3001 | Dashboards and Explore. No login, anonymous Admin |
+| Prometheus | http://localhost:9090 | Scrapes `api:3000/internal/metrics` every 15s (`job="local_2wp_api"`) |
+| Loki | http://localhost:3100 | Stores logs |
+| Alloy | http://localhost:12345 | Reads the `pp-api-loopback` container logs and sends them to Loki |
+
+Grafana uses host port 3001 because the API already has 3000. Each port can be changed in `.env` with `GRAFANA_PORT`, `PROMETHEUS_PORT`, `LOKI_PORT` and `ALLOY_PORT`. The overlay forces `LOG_FORMAT=json` on the API so Loki can parse its logs.
+The metrics themselves are described in [`docs/metrics.md`](./docs/metrics.md).
+
+
 ## Other useful commands
 
 - `npm run openapi-spec`: Generate OpenAPI spec into a file

@@ -28,3 +28,8 @@ _to_delete
 .DS_Store
 coverage
 .nyc_output
+
+# Local monitoring stack (docker-compose.monitoring.yml): runs beside the API,
+# never inside its image
+monitoring
+docker-compose*.yml

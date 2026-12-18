@@ -47,4 +47,8 @@ do the `mongo_operation_duration_seconds` series.
   a rate-limit refusal as `resource="rate_limit"`, and a deadline cancellation as
   `resource="request_duration_ms"`.
 
+To see these series locally, with the **2wp-api** Grafana dashboard, run
+`npm run docker:up:monitoring`. See
+[Monitoring stack (optional)](../README.md#monitoring-stack-optional).
+
 `METRICS_ENABLED` no longer has any effect and can be dropped from deployments.
