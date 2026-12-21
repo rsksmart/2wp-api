@@ -1,0 +1,35 @@
+name: PR source branch
+
+# Rulesets can't restrict which branch a pull request comes from, so this check
+# enforces the branch model
+on:
+  pull_request_target:
+    branches: [ main ]
+    types: [opened, synchronize, reopened, edited]
+
+permissions: {}
+
+jobs:
+  source-branch:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Validate source branch
+        shell: bash
+        run: |
+          if [[ "$HEAD_REPO" != "$BASE_REPO" ]]; then
+            echo "::error::Pull requests to $BASE_REF must come from $BASE_REPO, not from the fork $HEAD_REPO"
+            exit 1
+          fi
+
+          if [[ ! "$HEAD_REF" =~ ^(qa|hotfix/.+)$ ]]; then
+            echo "::error::Branch '$HEAD_REF' can't be merged into $BASE_REF; only qa or hotfix/* are allowed"
+            exit 1
+          fi
+
+          echo "Branch '$HEAD_REF' is allowed to be merged into $BASE_REF"
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}

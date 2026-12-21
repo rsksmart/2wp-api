@@ -1,0 +1,115 @@
+name: Classify release tag
+
+# Validates the release tag, classifies it so each deploy workflow can decide
+# whether the release targets it, and checks the tag was created from the branch
+# the gitflow expects: rc tags from qa, final tags from main or hotfix/*.
+#
+# Manual deployments (workflow_dispatch) go through the same checks using the
+# selected ref, which must be a release tag of the type the caller deploys
+on:
+  workflow_call:
+    inputs:
+      expected_type:
+        description: "Tag type the calling deploy workflow deploys: 'final' or 'rc'. Manual runs fail on any other type"
+        required: true
+        type: string
+    outputs:
+      type:
+        description: "Release tag type: 'final' or 'rc'"
+        value: ${{ jobs.classify.outputs.type }}
+
+jobs:
+  classify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      type: ${{ steps.classify.outputs.type }}
+
+    steps:
+      - name: Resolve tag
+        id: resolve
+        shell: bash
+        run: |
+          if [[ "$EVENT" == "release" ]]; then
+            tag="$RELEASE_TAG"
+          elif [[ "$REF_TYPE" == "tag" ]]; then
+            tag="$REF_NAME"
+          else
+            echo "::error::Manual deployments must be run from a release tag, not from the branch '$REF_NAME'"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+        env:
+          EVENT: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+
+      - name: Classify tag
+        id: classify
+        shell: bash
+        run: |
+          # Suggested regex from https://semver.org
+          semver='^(?P<major>0|[1-9]\d*)\.(?P<minor>0|[1-9]\d*)\.(?P<patch>0|[1-9]\d*)(?:-(?P<prerelease>(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+(?P<buildmetadata>[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$'
+
+          version="${TAG#v}"
+          if [[ "$TAG" != v* ]] || ! printf '%s\n' "$version" | grep -qP "$semver"; then
+            echo "::error::Release tag '$TAG' must be 'v' followed by a valid semantic version (https://semver.org)"
+            exit 1
+          fi
+
+          core="${version%%+*}"
+          prerelease=""
+          if [[ "$core" == *-* ]]; then
+            prerelease="${core#*-}"
+          fi
+
+          if [[ -z "$prerelease" ]]; then
+            type=final
+          elif printf '%s\n' "$prerelease" | grep -qE '^rc(\.(0|[1-9][0-9]*))?$'; then
+            type=rc
+          else
+            echo "::error::Release tag '$TAG' has unsupported pre-release '$prerelease'; only rc or rc.N are allowed"
+            exit 1
+          fi
+
+          echo "Release tag '$TAG' classified as $type"
+          echo "type=$type" >> "$GITHUB_OUTPUT"
+
+          # A release event triggers every deploy workflow subscribed to it and each
+          # one skips the types it doesn't deploy. A manual run targets one workflow,
+          # so a type mismatch is an error instead of a silent skip
+          if [[ "$EVENT" == "workflow_dispatch" && "$type" != "$EXPECTED_TYPE" ]]; then
+            echo "::error::Release tag '$TAG' is $type, but this workflow deploys $EXPECTED_TYPE tags"
+            exit 1
+          fi
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+          EVENT: ${{ github.event_name }}
+          EXPECTED_TYPE: ${{ inputs.expected_type }}
+
+      - name: Checkout code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check tag source branch
+        shell: bash
+        run: |
+          case "$TYPE" in
+            rc) allowed='^origin/qa$'; expected='qa' ;;
+            final) allowed='^origin/(main|hotfix/.+)$'; expected='main or hotfix/*' ;;
+          esac
+
+          branches=$(git branch -r --contains "$GITHUB_SHA" --format='%(refname:short)')
+          if ! grep -qE "$allowed" <<< "$branches"; then
+            echo "::error::Release tag '$TAG' ($TYPE) points to $GITHUB_SHA, which is not on $expected"
+            exit 1
+          fi
+
+          echo "Release tag '$TAG' points to a commit on $expected"
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+          TYPE: ${{ steps.classify.outputs.type }}

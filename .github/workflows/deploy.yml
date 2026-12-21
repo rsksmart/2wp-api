@@ -1,0 +1,97 @@
+name: Deploy
+run-name: Deploy ${{ github.ref_name }} to ${{ inputs.environment }}
+
+# Rolls an image that is already published into one cluster. Always a workflow_dispatch,
+# run from a release tag:
+#   - by "Build image", once it has pushed a release's image; it maps the release to the
+#     environment (pre-release/release x rc/final) and dispatches this workflow on the tag
+#   - by hand, picking the environment from the GH Environments, e.g. to redeploy or roll back
+# Either way the tag type must fit the environment (rc -> *testnet, final -> *mainnet) and
+# the image must already be in ECR.
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment to deploy the selected tag to
+        required: true
+        type: environment
+
+permissions: read-all
+
+jobs:
+  tag:
+    name: Classify release tag
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-tag.yml
+    with:
+      # The environment fixes the tag type: rc -> *testnet, final -> *mainnet.
+      expected_type: ${{ endsWith(inputs.environment, 'testnet') && 'rc' || 'final' }}
+
+  deploy:
+    name: Helm upgrade (${{ inputs.environment }})
+    needs: tag
+    concurrency:
+      group: deploy-${{ inputs.environment }}
+      cancel-in-progress: false
+    permissions:
+      id-token: write # required for the OIDC token exchange in the called workflow
+      contents: read
+    uses: ./.github/workflows/deploy-chart.yml
+    with:
+      environment: ${{ inputs.environment }}
+      values: helm/values-${{ inputs.environment }}.yaml
+    secrets: inherit
+
+  # Only after the rollout succeeded, so the environment tag always names what is running.
+  promote:
+    name: Tag image as ${{ inputs.environment }}
+    needs: deploy
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # required for the OIDC token exchange
+      contents: read
+      packages: write # tag the image in GHCR
+    env:
+      TARGET_ENV: ${{ inputs.environment }}
+      IMAGE_TAG: ${{ github.sha }}
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      ECR_REGISTRY: ${{ secrets.ECR_REGISTRY }}
+      ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+      GHCR_IMAGE: ${{ vars.GHCR_IMAGE || format('ghcr.io/{0}', github.repository) }}
+    steps:
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6.2.3
+        with:
+          role-to-assume: ${{ secrets.ECR_PUSH_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        run: |
+          aws ecr get-login-password --region "$AWS_REGION" \
+            | docker login --username AWS --password-stdin "$ECR_REGISTRY"
+
+      - name: Login to GitHub Container Registry
+        if: env.GHCR_IMAGE != 'none'
+        uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772 # v3.4.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tag the image with the environment
+        shell: bash
+        run: |
+          images=("$ECR_REGISTRY/$ECR_REPOSITORY")
+          if [[ -n "$GHCR_IMAGE" && "$GHCR_IMAGE" != "none" ]]; then
+            images+=("${GHCR_IMAGE,,}")
+          fi
+          for image in "${images[@]}"; do
+            if docker buildx imagetools inspect "$image:$IMAGE_TAG" >/dev/null 2>&1; then
+              docker buildx imagetools create -t "$image:$TARGET_ENV" "$image:$IMAGE_TAG"
+              echo "$image:$TARGET_ENV -> $IMAGE_TAG"
+            else
+              echo "::warning::$image:$IMAGE_TAG not found; $image:$TARGET_ENV not moved"
+            fi
+          done

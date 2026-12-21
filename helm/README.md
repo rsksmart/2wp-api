@@ -21,28 +21,63 @@ Provisioned by `environments/twowp-app/2wp-api/k8s/<env>` in iac-ng:
 
 ## Deploy
 
-Releases deploy themselves; the tag picks the cluster:
+Building and deploying are separate workflows:
 
-| Release | `-rc` tag | Cluster | Workflow |
-|---|---|---|---|
-| pre-release | yes | `atlas-staging-testnet` | `deploy-staging.yml` |
-| pre-release | no | `atlas-staging-mainnet` | `deploy-staging.yml` |
-| full release | yes | `atlas-testnet` | `deploy-production.yml` |
-| full release | no | `atlas-mainnet` | `deploy-production.yml` |
+1. **`build-image.yml`** runs only when a release is published (no manual runs) and
+   knows nothing about environments. It validates the tag
+   (`vX.Y.Z` or `vX.Y.Z-rc[.N]`; rc tags must be on `qa`, final tags on `main` or
+   `hotfix/*`, see `release-tag.yml`), builds a linux/amd64 + linux/arm64 image and
+   pushes it as `:<commit sha>` and `:<release tag>` to every configured registry:
+   - GHCR: `vars.GHCR_IMAGE`, default `ghcr.io/<owner>/<repo>`; set it to `none` to skip it.
+     Devs pull images from here.
+   - ECR: `secrets.ECR_REGISTRY` + `vars.ECR_REPOSITORY`, pushed with
+     `secrets.ECR_PUSH_ROLE_ARN` in `vars.AWS_REGION`. The clusters pull from here.
+
+   All of these are repository-level, not per environment.
+2. Once the image is pushed, the build dispatches **`deploy.yml`** on the tag with
+   the environment the release maps to, and deploy rolls that cluster:
+
+| Release | Tag | Cluster / GitHub Environment |
+|---|---|---|
+| pre-release | `vX.Y.Z-rc[.N]` | `atlas-staging-testnet` / `staging-testnet` |
+| full release | `vX.Y.Z-rc[.N]` | `atlas-testnet` / `testnet` |
+| pre-release | `vX.Y.Z` | `atlas-staging-mainnet` / `staging-mainnet` |
+| full release | `vX.Y.Z` | `atlas-mainnet` / `mainnet` |
+
+After a successful rollout the image is tagged with the environment name
+(`:staging-testnet`, `:testnet`, ...) in both registries, so the registry shows
+what runs where.
+
+To deploy by hand, run **Deploy** from the Actions tab, choose a release tag as the
+ref and the environment from the list. The tag type must match (rc → `*testnet`,
+final → `*mainnet`) and the image must already be built, which happens when the
+release is published.
+
+App configuration (the chart's `env` map) lives in the `env:` block of
+`values-<env>.yaml` as `"${NAME}"` placeholders. At deploy time each one is filled
+from the GitHub Environment variable of the same name, e.g. `RSK_NODE_HOST`, and an
+unset one fails the deploy. To add an app variable, add `NAME: "${NAME}"` to the
+values file and create the variable in the environment; the workflow doesn't change.
+Keys left out of the file fall back to `values.yaml`. Each environment also holds
+`AWS_REGION`, `EKS_CLUSTER`, `ECR_REPOSITORY` (variables) and `DEPLOY_ROLE_ARN`,
+`ECR_REGISTRY` (secrets).
 
 Each cluster runs one release in the `2wp-api` namespace, configured by
-`values-<env>.yaml`. The examples below use staging-testnet; swap the suffix
-for the other clusters.
+`values-<env>.yaml`. The examples below use staging-testnet;
+swap the suffix for the other clusters.
 
-By hand, e.g. to try a chart change before cutting a release:
+From a workstation, e.g. to try a chart change before cutting a release. Export the
+app variables first and fill the placeholders with `envsubst`, since the values are
+not in the repo:
 
 ```sh
 aws-vault exec iov-twowp-app -- aws eks update-kubeconfig --name atlas-staging-testnet --region us-east-1
 
 helm dependency build ./helm
+envsubst < ./helm/values-staging-testnet.yaml > /tmp/values-staging-testnet.yaml
 account=$(aws-vault exec iov-twowp-app -- aws sts get-caller-identity --query Account --output text)
 aws-vault exec iov-twowp-app -- \
-  helm upgrade --install 2wp-api ./helm -n 2wp-api -f ./helm/values-staging-testnet.yaml \
+  helm upgrade --install 2wp-api ./helm -n 2wp-api -f /tmp/values-staging-testnet.yaml \
     --set global.awsAccountId="$account" \
     --set image.registry="$account.dkr.ecr.us-east-1.amazonaws.com" \
     --set api.image.tag=staging-testnet --set daemon.image.tag=staging-testnet
@@ -102,7 +137,8 @@ Compare with `rskNode.lastRskBlockNumber` from `/health`.
 
 ## Configuration
 
-`values.yaml` holds the defaults; `values-<env>.yaml` only what differs. The
+`values.yaml` holds the defaults; `values-<env>.yaml` only what differs, with app
+variable values as placeholders filled from the GitHub Environment. The
 `env` map is rendered into one ConfigMap for both workloads and should contain
 exactly the variables the application reads. Passwords come from Parameter
 Store through `externalSecrets.apiSecrets` (API) and

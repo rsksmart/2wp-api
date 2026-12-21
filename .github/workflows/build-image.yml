@@ -1,41 +1,65 @@
 name: Build image
-
-# Builds the image for this commit and pushes it to ECR, or just retags it when the SHA is already there. Called by the deploy workflows. Not callable on its own.
-# Actions are pinned to SHAs with the tag in the trailing comment - bump both.
+run-name: Build ${{ github.event.release.tag_name }}
 
 on:
-  workflow_call:
-    inputs:
-      environment:
-        description: GitHub Environment whose deploy role pushes to ECR
-        required: true
-        type: string
-      env_tag:
-        description: Moving pointer tag for the environment; empty skips it
-        required: false
-        type: string
-        default: ""
+  release:
+    types: [published, released]
 
 permissions: read-all
 
 jobs:
+  tag:
+    name: Classify release tag
+    if: >-
+      (github.event.action == 'published' && github.event.release.prerelease) ||
+      github.event.action == 'released'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-tag.yml
+    with:
+      expected_type: ${{ contains(github.event.release.tag_name, '-rc') && 'rc' || 'final' }}
+
   build:
-    # arm64 runner: the clusters are Graviton, so build native instead of emulating. Keep in step with node_group_ami_type in iac-ng.
-    runs-on: ubuntu-24.04-arm
-    environment: ${{ inputs.environment }}
+    name: Build and push image
+    needs: tag
+    runs-on: ubuntu-latest
     permissions:
       id-token: write # required for the OIDC token exchange
       contents: read
+      packages: write # push to GHCR
     env:
       AWS_REGION: ${{ vars.AWS_REGION }}
       ECR_REGISTRY: ${{ secrets.ECR_REGISTRY }}
-      # API and daemon share the image, differing only in appmode.
       ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
-      # Immutable commit SHA, the release's tag, and an optional moving env pointer.
+      GHCR_IMAGE: ${{ vars.GHCR_IMAGE || format('ghcr.io/{0}', github.repository) }}
       IMAGE_TAG: ${{ github.sha }}
-      GIT_TAG: ${{ github.event.release.tag_name }} # e.g. v4.2.0-rc1
-      ENV_TAG: ${{ inputs.env_tag }}
+      GIT_TAG: ${{ github.event.release.tag_name }}
     steps:
+      - name: Resolve registries
+        id: registries
+        shell: bash
+        run: |
+          images=()
+          ghcr=""
+          if [[ -n "$GHCR_IMAGE" && "$GHCR_IMAGE" != "none" ]]; then
+            ghcr="${GHCR_IMAGE,,}"
+            images+=("$ghcr")
+          fi
+          ecr=""
+          if [[ -n "$ECR_REGISTRY" && -n "$ECR_REPOSITORY" ]]; then
+            ecr="$ECR_REGISTRY/$ECR_REPOSITORY"
+            images+=("$ecr")
+          fi
+          if [[ ${#images[@]} -eq 0 ]]; then
+            echo "::error::No registry configured: set vars.GHCR_IMAGE and/or secrets.ECR_REGISTRY + vars.ECR_REPOSITORY"
+            exit 1
+          fi
+          {
+            echo "ghcr=$ghcr"
+            echo "ecr=$ecr"
+            echo "images=${images[*]}"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,58 +68,109 @@ jobs:
           persist-credentials: false
 
       - name: Configure AWS credentials (OIDC)
+        if: steps.registries.outputs.ecr != ''
         uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6.2.3
         with:
-          role-to-assume: ${{ secrets.DEPLOY_ROLE_ARN }}
+          role-to-assume: ${{ secrets.ECR_PUSH_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Login to Amazon ECR
+        if: steps.registries.outputs.ecr != ''
         run: |
           aws ecr get-login-password --region "$AWS_REGION" \
             | docker login --username AWS --password-stdin "$ECR_REGISTRY"
 
-      # A commit always builds the same image, so an existing SHA tag means there is nothing to rebuild.
-      - name: Check whether this commit is already in ECR
+      - name: Login to GitHub Container Registry
+        if: steps.registries.outputs.ghcr != ''
+        uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772 # v3.4.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # A commit always builds the same image, so an existing SHA tag anywhere means there is nothing to rebuild.
+      - name: Check whether this commit is already published
         id: existing
+        shell: bash
         run: |
-          if aws ecr describe-images --region "$AWS_REGION" \
-               --repository-name "$ECR_REPOSITORY" \
-               --image-ids imageTag="$IMAGE_TAG" >/dev/null 2>&1; then
-            echo "found=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "found=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      # GIT_COMMIT stamps the commit into an OCI label so an ECR tag traces back to its code.
-      # --platform is explicit so an amd64 runner fails loudly instead of pushing an image the clusters can't run.
-      - name: Build and push image
-        if: steps.existing.outputs.found == 'false'
-        env:
-          DOCKER_BUILDKIT: "1"
-        run: |
-          REPO="$ECR_REGISTRY/$ECR_REPOSITORY"
-          docker build --platform linux/arm64 -f Dockerfile \
-            --build-arg GIT_COMMIT="$IMAGE_TAG" \
-            -t "$REPO:$IMAGE_TAG" -t "$REPO:$GIT_TAG" ${ENV_TAG:+-t "$REPO:$ENV_TAG"} .
-          docker push --all-tags "$REPO"
-
-      # No rebuild, but the release tag and env pointer still have to land on that manifest.
-      - name: Retag the existing image
-        if: steps.existing.outputs.found == 'true'
-        run: |
-          manifest=$(aws ecr batch-get-image --region "$AWS_REGION" \
-            --repository-name "$ECR_REPOSITORY" \
-            --image-ids imageTag="$IMAGE_TAG" \
-            --query 'images[0].imageManifest' --output text)
-          for tag in "$GIT_TAG" ${ENV_TAG:+"$ENV_TAG"}; do
-            # put-image rejects a tag that already points at this manifest, which is a no-op not a failure.
-            if ! err=$(aws ecr put-image --region "$AWS_REGION" \
-                 --repository-name "$ECR_REPOSITORY" \
-                 --image-tag "$tag" \
-                 --image-manifest "$manifest" 2>&1 >/dev/null); then
-              case "$err" in
-                *ImageAlreadyExistsException*) echo "$tag already points at $IMAGE_TAG" ;;
-                *) echo "$err" >&2; exit 1 ;;
-              esac
+          source=""
+          for image in $IMAGES; do
+            if docker buildx imagetools inspect "$image:$IMAGE_TAG" >/dev/null 2>&1; then
+              source="$image"
+              echo "Found $image:$IMAGE_TAG, reusing it"
+              break
             fi
           done
+          echo "source=$source" >> "$GITHUB_OUTPUT"
+
+          tags=()
+          for image in $IMAGES; do
+            tags+=("$image:$IMAGE_TAG" "$image:$GIT_TAG")
+          done
+          {
+            echo "tags<<EOF"
+            printf '%s\n' "${tags[@]}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+        env:
+          IMAGES: ${{ steps.registries.outputs.images }}
+
+      # No rebuild: copy the manifest list to every registry (a no-op where it already is) and add the release tag.
+      - name: Retag the existing image
+        if: steps.existing.outputs.source != ''
+        shell: bash
+        run: |
+          for image in $IMAGES; do
+            docker buildx imagetools create \
+              -t "$image:$IMAGE_TAG" -t "$image:$GIT_TAG" \
+              "$SOURCE:$IMAGE_TAG"
+          done
+        env:
+          IMAGES: ${{ steps.registries.outputs.images }}
+          SOURCE: ${{ steps.existing.outputs.source }}
+
+      - name: Set up QEMU
+        if: steps.existing.outputs.source == ''
+        uses: docker/setup-qemu-action@29109295f81e9208d7d86ff1c6c12d2833863392 # v3.6.0
+
+      - name: Set up Docker Buildx
+        if: steps.existing.outputs.source == ''
+        uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+      - name: Build and push image
+        if: steps.existing.outputs.source == ''
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.existing.outputs.tags }}
+          build-args: |
+            GIT_COMMIT=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    name: Dispatch deploy
+    needs: [tag, build]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write # start deploy.yml
+    steps:
+      - name: Dispatch deploy
+        shell: bash
+        run: |
+          case "$TYPE/$PRERELEASE" in
+            rc/true) env=staging-testnet ;;
+            rc/false) env=testnet ;;
+            final/true) env=staging-mainnet ;;
+            final/false) env=mainnet ;;
+            *) echo "::error::Can't map tag type '$TYPE' / prerelease '$PRERELEASE' to an environment"; exit 1 ;;
+          esac
+          gh workflow run deploy.yml --repo "$GITHUB_REPOSITORY" --ref "$GIT_TAG" -f environment="$env"
+          echo "Dispatched deploy of $GIT_TAG to $env" | tee -a "$GITHUB_STEP_SUMMARY"
+        env:
+          GH_TOKEN: ${{ github.token }} # read implicitly by the gh CLI for `gh workflow run`
+          TYPE: ${{ needs.tag.outputs.type }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+          GIT_TAG: ${{ github.event.release.tag_name }}

@@ -1,7 +1,5 @@
 name: Deploy chart to Kubernetes
 
-# Installs the chart into one cluster, called by whichever workflow is rolling it. Only the environment and values file differ. Not callable on its own.
-
 on:
   workflow_call:
     inputs:
@@ -29,6 +27,8 @@ jobs:
       ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
       EKS_CLUSTER: ${{ vars.EKS_CLUSTER }}
       IMAGE_TAG: ${{ github.sha }}
+      TARGET_ENV: ${{ inputs.environment }}
+      GIT_TAG: ${{ github.ref_name }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,6 +41,49 @@ jobs:
         with:
           role-to-assume: ${{ secrets.DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
+
+      - name: Check the image is in ECR
+        shell: bash
+        run: |
+          if ! aws ecr describe-images --region "$AWS_REGION" \
+               --repository-name "$ECR_REPOSITORY" \
+               --image-ids imageTag="$IMAGE_TAG" >/dev/null 2>&1; then
+            echo "::error::$ECR_REPOSITORY:$IMAGE_TAG is not in ECR; only published releases are built, check the 'Build image' run for $GIT_TAG"
+            exit 1
+          fi
+
+      # The values file's env: block holds "${NAME}" placeholders; each is filled from the
+      # environment's GitHub variable of the same name, and an unset one fails the deploy.
+      # Only those placeholders are substituted, nothing else in the file.
+      - name: Fill app env from GitHub variables
+        shell: bash
+        run: |
+          # shellcheck disable=SC2016 # the single-quoted ${...} are literal placeholders
+          mapfile -t names < <(grep -oE '\$\{[A-Z_][A-Z0-9_]*\}' "$VALUES_FILE" | tr -d '${}' | sort -u)
+
+          missing=()
+          for name in "${names[@]}"; do
+            if ! value=$(jq -er --arg k "$name" '.[$k] // empty' <<< "$VARS_JSON"); then
+              missing+=("$name")
+              continue
+            fi
+            # Placeholders sit inside double quotes: escape what would end or break the string.
+            value=${value//\\/\\\\}
+            value=${value//\"/\\\"}
+            value=${value//$'\n'/\\n}
+            export "$name=$value"
+          done
+          if (( ${#missing[@]} )); then
+            echo "::error::Missing GitHub variables in the '$TARGET_ENV' environment: ${missing[*]}"
+            exit 1
+          fi
+
+          # shellcheck disable=SC2016 # envsubst wants the literal ${NAME} list
+          envsubst "$(printf '${%s} ' "${names[@]}")" < "$VALUES_FILE" > "$RUNNER_TEMP/values.yaml"
+          echo "Filled from the '$TARGET_ENV' environment: ${names[*]}"
+        env:
+          VALUES_FILE: ${{ inputs.values }}
+          VARS_JSON: ${{ toJSON(vars) }}
 
       # Pinned so a new Helm major can't change flag behaviour under us.
       - name: Setup Helm
@@ -60,7 +103,7 @@ jobs:
           echo "::add-mask::$AWS_ACCOUNT_ID"
           helm upgrade --install 2wp-api ./helm \
             --namespace 2wp-api \
-            -f "$VALUES_FILE" \
+            -f "$RUNNER_TEMP/values.yaml" \
             --set global.awsAccountId="$AWS_ACCOUNT_ID" \
             --set image.registry="$ECR_REGISTRY" \
             --set api.image.repository="$ECR_REPOSITORY" \
@@ -68,5 +111,3 @@ jobs:
             --set daemon.image.repository="$ECR_REPOSITORY" \
             --set daemon.image.tag="$IMAGE_TAG" \
             --rollback-on-failure --wait --timeout 10m
-        env:
-          VALUES_FILE: ${{ inputs.values }}
