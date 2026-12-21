@@ -7,6 +7,16 @@ on:
 
 permissions: read-all
 
+# One build at a time per target (pre-release/release x rc/final)
+concurrency:
+  group: >-
+    ${{ (github.event.action == 'published' && !github.event.release.prerelease)
+    && format('build-skip-{0}', github.run_id)
+    || format('build-{0}-{1}',
+    github.event.release.prerelease && 'pre' || 'full',
+    contains(github.event.release.tag_name, '-rc') && 'rc' || 'final') }}
+  cancel-in-progress: false
+
 jobs:
   tag:
     name: Classify release tag
@@ -45,15 +55,13 @@ jobs:
             ghcr="${GHCR_IMAGE,,}"
             images+=("$ghcr")
           fi
-          ecr=""
-          if [[ -n "$ECR_REGISTRY" && -n "$ECR_REPOSITORY" ]]; then
-            ecr="$ECR_REGISTRY/$ECR_REPOSITORY"
-            images+=("$ecr")
-          fi
-          if [[ ${#images[@]} -eq 0 ]]; then
-            echo "::error::No registry configured: set vars.GHCR_IMAGE and/or secrets.ECR_REGISTRY + vars.ECR_REPOSITORY"
+          # The clusters pull from ECR, so a build without it could never be deployed.
+          if [[ -z "$ECR_REGISTRY" || -z "$ECR_REPOSITORY" ]]; then
+            echo "::error::ECR is required: set secrets.ECR_REGISTRY and vars.ECR_REPOSITORY"
             exit 1
           fi
+          ecr="$ECR_REGISTRY/$ECR_REPOSITORY"
+          images+=("$ecr")
           {
             echo "ghcr=$ghcr"
             echo "ecr=$ecr"
@@ -68,14 +76,12 @@ jobs:
           persist-credentials: false
 
       - name: Configure AWS credentials (OIDC)
-        if: steps.registries.outputs.ecr != ''
         uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6.2.3
         with:
           role-to-assume: ${{ secrets.ECR_PUSH_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Login to Amazon ECR
-        if: steps.registries.outputs.ecr != ''
         run: |
           aws ecr get-login-password --region "$AWS_REGION" \
             | docker login --username AWS --password-stdin "$ECR_REGISTRY"
@@ -88,8 +94,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # A commit always builds the same image, so if every registry already has its SHA there is nothing
-      # to rebuild, only the release tag to add.
+      # If the commit is already published, reuse the existing image instead of rebuilding it
       - name: Check whether this commit is already published
         id: existing
         shell: bash
@@ -100,17 +105,21 @@ jobs:
             exit 1
           fi
 
-          found=true
+          source=""
+          missing=()
           for image in $IMAGES; do
             if docker buildx imagetools inspect "$image:$IMAGE_TAG" >/dev/null 2>&1; then
               echo "Found $image:$IMAGE_TAG"
+              source="${source:-$image}"
             else
               echo "Missing $image:$IMAGE_TAG"
-              found=false
+              missing+=("$image")
             fi
           done
           {
-            echo "found=$found"
+            echo "found=$([[ -n "$source" ]] && echo true || echo false)"
+            echo "source=$source"
+            echo "missing=${missing[*]}"
             echo "docker_tag=$docker_tag"
           } >> "$GITHUB_OUTPUT"
 
@@ -126,16 +135,37 @@ jobs:
         env:
           IMAGES: ${{ steps.registries.outputs.images }}
 
-      # No rebuild: add the release tag inside each registry, pointing at that registry's own copy.
-      - name: Retag the existing image
+      # Copy the existing image (same digest) to the registries missing it, check every platform
+      # landed, then add the release tag inside each registry.
+      - name: Reuse the existing image
         if: steps.existing.outputs.found == 'true'
         shell: bash
         run: |
+          want=$(docker buildx imagetools inspect --raw "$SOURCE:$IMAGE_TAG" | sha256sum | cut -d' ' -f1)
+          for image in $MISSING; do
+            docker buildx imagetools create -t "$image:$IMAGE_TAG" "$SOURCE:$IMAGE_TAG"
+            got=$(docker buildx imagetools inspect --raw "$image:$IMAGE_TAG" | sha256sum | cut -d' ' -f1)
+            if [[ "$got" != "$want" ]]; then
+              echo "::error::Copy of $SOURCE:$IMAGE_TAG to $image differs from the source"
+              exit 1
+            fi
+            for platform in linux/amd64 linux/arm64; do
+              # Reading the platform's image config fails or is null if its manifest or config didn't land.
+              config=$(docker buildx imagetools inspect --format "{{json (index .Image \"$platform\")}}" "$image:$IMAGE_TAG" 2>/dev/null || true)
+              if [[ -z "$config" || "$config" == "null" ]]; then
+                echo "::error::$image:$IMAGE_TAG has no readable $platform image after the copy"
+                exit 1
+              fi
+            done
+            echo "Copied $SOURCE:$IMAGE_TAG to $image"
+          done
           for image in $IMAGES; do
             docker buildx imagetools create -t "$image:$DOCKER_TAG" "$image:$IMAGE_TAG"
           done
         env:
           IMAGES: ${{ steps.registries.outputs.images }}
+          SOURCE: ${{ steps.existing.outputs.source }}
+          MISSING: ${{ steps.existing.outputs.missing }}
           DOCKER_TAG: ${{ steps.existing.outputs.docker_tag }}
 
       - name: Set up QEMU
