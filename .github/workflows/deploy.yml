@@ -19,6 +19,10 @@ on:
 
 permissions: read-all
 
+concurrency:
+  group: deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
 jobs:
   tag:
     name: Classify release tag
@@ -32,9 +36,6 @@ jobs:
   deploy:
     name: Helm upgrade (${{ inputs.environment }})
     needs: tag
-    concurrency:
-      group: deploy-${{ inputs.environment }}
-      cancel-in-progress: false
     permissions:
       id-token: write # required for the OIDC token exchange in the called workflow
       contents: read

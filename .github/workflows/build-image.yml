@@ -88,24 +88,35 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # A commit always builds the same image, so an existing SHA tag anywhere means there is nothing to rebuild.
+      # A commit always builds the same image, so if every registry already has its SHA there is nothing
+      # to rebuild, only the release tag to add.
       - name: Check whether this commit is already published
         id: existing
         shell: bash
         run: |
-          source=""
+          docker_tag="${GIT_TAG//+/_}"
+          if [[ ! "$docker_tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+            echo "::error::Release tag '$GIT_TAG' can't be used as a Docker tag (max 128 chars of [A-Za-z0-9_.-])"
+            exit 1
+          fi
+
+          found=true
           for image in $IMAGES; do
             if docker buildx imagetools inspect "$image:$IMAGE_TAG" >/dev/null 2>&1; then
-              source="$image"
-              echo "Found $image:$IMAGE_TAG, reusing it"
-              break
+              echo "Found $image:$IMAGE_TAG"
+            else
+              echo "Missing $image:$IMAGE_TAG"
+              found=false
             fi
           done
-          echo "source=$source" >> "$GITHUB_OUTPUT"
+          {
+            echo "found=$found"
+            echo "docker_tag=$docker_tag"
+          } >> "$GITHUB_OUTPUT"
 
           tags=()
           for image in $IMAGES; do
-            tags+=("$image:$IMAGE_TAG" "$image:$GIT_TAG")
+            tags+=("$image:$IMAGE_TAG" "$image:$docker_tag")
           done
           {
             echo "tags<<EOF"
@@ -115,29 +126,27 @@ jobs:
         env:
           IMAGES: ${{ steps.registries.outputs.images }}
 
-      # No rebuild: copy the manifest list to every registry (a no-op where it already is) and add the release tag.
+      # No rebuild: add the release tag inside each registry, pointing at that registry's own copy.
       - name: Retag the existing image
-        if: steps.existing.outputs.source != ''
+        if: steps.existing.outputs.found == 'true'
         shell: bash
         run: |
           for image in $IMAGES; do
-            docker buildx imagetools create \
-              -t "$image:$IMAGE_TAG" -t "$image:$GIT_TAG" \
-              "$SOURCE:$IMAGE_TAG"
+            docker buildx imagetools create -t "$image:$DOCKER_TAG" "$image:$IMAGE_TAG"
           done
         env:
           IMAGES: ${{ steps.registries.outputs.images }}
-          SOURCE: ${{ steps.existing.outputs.source }}
+          DOCKER_TAG: ${{ steps.existing.outputs.docker_tag }}
 
       - name: Set up QEMU
-        if: steps.existing.outputs.source == ''
+        if: steps.existing.outputs.found != 'true'
         uses: docker/setup-qemu-action@29109295f81e9208d7d86ff1c6c12d2833863392 # v3.6.0
 
       - name: Set up Docker Buildx
-        if: steps.existing.outputs.source == ''
+        if: steps.existing.outputs.found != 'true'
         uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
       - name: Build and push image
-        if: steps.existing.outputs.source == ''
+        if: steps.existing.outputs.found != 'true'
         uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
         with:
           context: .
