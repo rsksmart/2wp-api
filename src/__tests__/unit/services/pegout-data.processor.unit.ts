@@ -13,6 +13,7 @@ import * as constants from '../../../constants';
 import { BridgeState } from '@rsksmart/bridge-state-data-parser';
 import { ExtendedBridgeEvent } from '../../../models/types/bridge-transaction-parser';
 import { remove0x, ensure0x } from '../../../utils/hex-utils';
+import { sha256 } from '../../../utils/sha256-utils';
 
 const sandbox = sinon.createSandbox();
 
@@ -944,6 +945,86 @@ describe('Service: PegoutDataProcessor', () => {
     ]);
     created.forEach(pegout => expect(pegout.batchPegoutRskTxHash).to.equal(batchRskTxHash));
   }).timeout(20000);
+
+  it('requests the bridge state with a hex block and saves batched pegouts with their fee and value data', async () => {
+    sandbox.stub(process.env, 'NETWORK').value(constants.NETWORK_TESTNET);
+
+    const batchRskTxHash = ensure0x(bridgeState.pegoutsWaitingForConfirmations[0].rskTxHash);
+    const blockNumber = 2846747;
+    const hexBlockNumber = '0x2b701b';
+    const valueRequestedInSatoshis = 500000;
+    // Output values of btcRawTx2, in output order
+    const outputValues = [337100, 449396];
+    // Previous tx hashes of the btcRawTx2 inputs, in input order
+    const inputsHash = sha256([
+      'f3b412ca8a5f5d30a780d9f209a6565190f20b946f15ab040759c1afaad593b2',
+      '56d9bbd7e6ff6230935d90b6a33b4df492597e79a30358f5d8ab101491959cb4',
+      '0c640358798d4ee73d4086347489626ee44b5aed70a165c3d72dc59e83e2a2b4',
+    ].join(''));
+    const originatingHashes = [
+      '0x8ab0f4be44e32dde51a3dd2309b3a43af15d7d81112a55f7168e90e200793c0f',
+      '0x7e3f937194a0a2d96c0cbff674aa1bda87d8120b70fbff77010a77e670bbaed5',
+    ];
+
+    const mockedPegoutStatusDataService = sinon.createStubInstance(PegoutStatusMongoDbDataService) as SinonStubbedInstance<PegoutStatusDataService>;
+    const mockedBridgeService = sinon.createStubInstance(BridgeService) as SinonStubbedInstance<BridgeService> & BridgeService;
+    // RSKj rejects a block sent as a JSON number and the parser library turns that
+    // rejection into an empty state, so only the hex block gets the real one here.
+    mockedBridgeService.getBridgeState.resolves({...bridgeState, pegoutsWaitingForConfirmations: []});
+    mockedBridgeService.getBridgeState.withArgs(hexBlockNumber).resolves(bridgeState);
+
+    const getLastByOriginatingRskTxHashNewest = mockedPegoutStatusDataService.getLastByOriginatingRskTxHashNewest as sinon.SinonStub;
+    originatingHashes.forEach(hash => {
+      const stored = new PegoutStatusDbDataModel();
+      stored.isNewestStatus = true;
+      stored.status = PegoutStatuses.RECEIVED;
+      stored.originatingRskTxHash = hash;
+      stored.valueRequestedInSatoshis = valueRequestedInSatoshis;
+      getLastByOriginatingRskTxHashNewest.withArgs(hash).resolves(stored);
+    });
+
+    const thisService = new PegoutDataProcessor(mockedPegoutStatusDataService, mockedBridgeService);
+    // The debug log for each member awaits a live web3 lookup; stub it so the test stays offline.
+    sandbox.stub(<any>thisService, 'getTxFromRskTransaction').resolves({valueInWeis: '0'});
+
+    await thisService.process(<ExtendedBridgeTx>{
+      sender: '0x4495768E683423a4299D6a7f02A0689a6ff5a0A4',
+      blockTimestamp: 1626736729000,
+      txHash: batchRskTxHash,
+      method: {name: 'updateCollections', signature: '0x0c5a9990', arguments: {}},
+      events: [
+        {
+          name: 'batch_pegout_created',
+          signature: '0x483d0191cc4e784b04a41f6c4801a0766b43b1fdd0b9e3e6bfdca74e5b05c2eb',
+          arguments: {
+            btcTxHash: '0x14b8033bda330b5aba325040188419129c60762e852d7add97f40d14bbdc6931',
+            releaseRskTxHashes: ensure0x(originatingHashes.map(remove0x).join('')),
+          },
+        },
+      ],
+      blockNumber,
+      blockHash,
+      createdOn: new Date(),
+      to: '0x0000000000000000000000000000000001000006',
+    });
+
+    sinon.assert.callCount(mockedBridgeService.getBridgeState, originatingHashes.length);
+    sinon.assert.alwaysCalledWithExactly(mockedBridgeService.getBridgeState, hexBlockNumber);
+
+    const created = (mockedPegoutStatusDataService.set as sinon.SinonStub).getCalls()
+      .map(call => <PegoutStatusDbDataModel>call.args[0])
+      .filter(pegout => pegout.status === PegoutStatuses.WAITING_FOR_CONFIRMATION);
+    expect(created.map(pegout => pegout.originatingRskTxHash)).to.eql(originatingHashes);
+    expect(created.map(pegout => pegout.valueInSatoshisToBeReceived)).to.eql(outputValues);
+    expect(created.map(pegout => pegout.feeInSatoshisToBePaid))
+      .to.eql(outputValues.map(value => valueRequestedInSatoshis - value));
+    created.forEach(pegout => {
+      expect(pegout.btcRawTransaction).to.equal(btcRawTx2);
+      expect(pegout.btcRawTxInputsHash).to.equal(inputsHash);
+      // The stored height stays numeric: only the node request needs hex.
+      expect(pegout.rskBlockHeight).to.equal(blockNumber);
+    });
+  });
 
   it('returns same valueInSatoshisToBeReceived when did not find pegout in pegoutsWaitingForConfirmations', async () => {
     const mockedPegoutStatusDataService = sinon.createStubInstance(PegoutStatusMongoDbDataService) as SinonStubbedInstance<PegoutStatusDataService>;

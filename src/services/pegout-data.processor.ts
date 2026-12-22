@@ -261,7 +261,7 @@ export class PegoutDataProcessor implements FilteredBridgeTransactionProcessor {
     txHash: string, blockNumber: number,
   ): Promise<void> {
       try {
-        const bridgeState = await this.bridgeService.getBridgeState(blockNumber);
+        const bridgeState = await this.bridgeService.getBridgeState(ensure0x(blockNumber.toString(16)));
         const batchedPegout = bridgeState.pegoutsWaitingForConfirmations.find(pegout => ensureRskHashLength(pegout.rskTxHash) === remove0x(txHash));
 
         if(!batchedPegout) {
